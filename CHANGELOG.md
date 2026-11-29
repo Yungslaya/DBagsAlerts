@@ -2,6 +2,20 @@
 
 Every released version, newest first.
 
+## 1.4.0 (2026-11-28)
+
+- **Sees your buffs in a fight.** The game hides buffs from add-ons in combat. Battle Buddy now reads the game's own Cooldown Manager instead, so put the buffs you care about in it (Tracked Buffs or Tracked Bars). `/bb cdm` shows what it can see. A Settings box can make the Cooldown Manager invisible while Battle Buddy keeps reading it.
+- **ATTACK! reminder.** A big ATTACK! shows the moment you are fighting an enemy without auto-attacking (Warrior, Rogue, Paladin, Enhancement Shaman, Bear and Cat Druid). `/bb attack` turns it off.
+- **Shaman totem bar.** Your totems with time left, under your bars. A red FAR means you walked out of that totem's range, and TOTEMS FAR flashes in a fight. `/bb totems` turns it off; `/bb totems check` shows what it can see.
+- **Shaman cues fixed for Forever.** Rage of the Farseer, Water Shield, Fire Nova with a fire totem down, Flame Shock timing, and a STOP CAST Earth Shock. Cues for spells Forever does not have are gone.
+- **Shaman macros.** `/bb macros` now makes Stormstrike, shocks, Lightning Bolt, Chain Lightning, heal, shield, weapon and Ghost Wolf macros.
+- **Flurry tracker.** Warriors and Shamans see Flurry charges next to the next-spell cue (Flurry must be in the Cooldown Manager).
+- **Target arrow.** A big gold arrow over your target's nameplate. Turn it off in Settings.
+- **Legacy picks update right away.** Ranks you click show at once (green until you press Apply Changes), points spent outside your build are listed, and every pick was rechecked against Method, Icy Veins, Wowhead and Mobalytics.
+- **New command: /bb.** All commands now start with `/bb`, and every macro is named "BB <name>". The old commands still work.
+
+Fully restart WoW after updating (new files were added).
+
 ## 1.3.1 (2026-11-21)
 
 - **DoT timers stay on.** A DoT tile could go grey while the DoT was still on the mob. It happened when your pet's attack was dodged, parried or missed right after your cast. Fixed.

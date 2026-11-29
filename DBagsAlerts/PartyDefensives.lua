@@ -132,7 +132,7 @@ for _, name in ipairs({"Shield Wall", "Last Stand", "Shield Block", "Retaliation
     "Cloak of Shadows", "Ice Block", "Ice Barrier", "Mana Shield", "Deterrence",
     "Feign Death", "Dispersion", "Pain Suppression", "Guardian Spirit",
     "Power Word: Shield", "Sacrifice", "Soul Link", "Shadow Ward", "Stoneform",
-    "Astral Shift", "Shamanistic Rage"}) do defensiveNames[name] = true end
+    "Astral Shift"}) do defensiveNames[name] = true end
 local defensiveIDs = {[871]=true,[12975]=true,[2565]=true,[22812]=true,[22842]=true,
     [498]=true,[642]=true,[1022]=true,[5277]=true,[45438]=true,[19263]=true,
     [33206]=true,[47585]=true,[47788]=true,[48707]=true,[48792]=true}

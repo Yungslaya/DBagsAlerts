@@ -88,6 +88,10 @@ local DEFAULTS = {
     stoneNag = false,     -- weapon stone button when your main hand has no stone on it
     stoneNeed = false,    -- ...and a grey "no stone" icon when you have none
     range = false,       -- optional aggro dots over enemy nameplates
+    targetArrow = true,  -- big gold arrow over your target's nameplate
+    targetArrowSize = 1, -- ...its size
+    cdmInvisible = false, -- Blizzard's Cooldown Manager on but see-through (Battle Buddy still reads it)
+    flurry = true,       -- warrior/shaman: Flurry charges left of the next-spell cue
     lowMana = 20,        -- paladin: mana % for the LOW MANA warning
     dumpTank = 90,       -- warrior: spend line while you are getting hit a lot
     shardGoal = 5,       -- warlock: Soul Shards to keep (Drain Soul alert below this)
@@ -97,6 +101,17 @@ local DEFAULTS = {
     dotBigX = 0,         -- ...and how far left or right
     dotBigSize = 1,      -- its own size, on top of the HUD size
     dotBigAlpha = 1,     -- 1 = solid, lower = see-through
+    attackNag = true,    -- big "ATTACK!" when you are in a fight and not auto-attacking
+    attackBigY = 250,    -- where it sits, its size and opacity (same idea as the big DoT icon)
+    attackBigX = 0,
+    attackBigSize = 1,
+    attackBigAlpha = 1,
+    totemBar = true,     -- shaman: your totems with time left; red FAR when you are out of a buff totem's range
+    totemFar = true,     -- ...and a big TOTEMS FAR in a fight when you leave them behind
+    totemBarX = 0,       -- the bar sits under the HUD; these move it from there. Its size and opacity
+    totemBarY = 0,
+    totemBarSize = 1,
+    totemBarAlpha = 1,
 }
 
 function DRU.partScale(key)
@@ -236,6 +251,8 @@ local function durationOf(name)
         n = tonumber(d:match("for (%d+) sec") or d:match("over (%d+) sec") or d:match("[Ll]asts (%d+) sec"))
     end
     n = n or DEFAULT_DURATION[name] or 10
+    local fix = DRU.durFix and DRU.durFix[name]     -- a talent the spell text may not count
+    if fix then n = fix(n) or n end
     durCache[name] = n
     return n
 end
@@ -394,6 +411,13 @@ DRU.targetKey = targetKey
 -- else your target. Warlock only (its macros cast DoTs on mouseover).
 local function castKey()
     if CLASS ~= "WARLOCK" then return targetKey() end
+    -- Shift + a DoT macro casts on your focus (Wowhead: handle the feared mob without switching)
+    if IsShiftKeyDown and plain(IsShiftKeyDown(), false) and plain(UnitExists("focus"), false)
+        and plain(UnitCanAttack("player", "focus"), true) ~= false and not plain(UnitIsDead("focus"), false) then
+        if plain(UnitIsUnit("focus", "target"), false) then return targetKey() end
+        local k = unitKey("focus")
+        if k ~= "?" then return k end
+    end
     -- in combat the game may hide these answers: hidden = assume an enemy (the macro has [harm])
     if not plain(UnitExists("mouseover"), false) then return targetKey() end
     if plain(UnitCanAttack("player", "mouseover"), true) == false then return targetKey() end
@@ -425,6 +449,7 @@ local function onCast(spellID, dotKey)
     local group = GROUP_OF[name]
     if group then
         expires[group] = PERMANENT[group] and math.huge or now + durationOf(name)
+        DRU.buffCastAt[group], DRU.buffOther[group] = now, nil
     end
     if name == "Sunder Armor" then
         local k = targetKey()
@@ -459,7 +484,11 @@ end
 -- target dodges, parries or is immune right after our cast, take it back so the
 -- alert comes back instead of waiting out a timer for a debuff that isn't there.
 local MISSED = { DODGE = true, PARRY = true, MISS = true, IMMUNE = true, EVADE = true, RESIST = true, DEFLECT = true }
-local function onTargetCombat(action)
+-- the magic school of each DoT (1 physical, 4 fire, 8 nature, 32 shadow, 64 arcane)
+DRU.DOT_SCHOOL = { ["Corruption"] = 32, ["Bane of Agony"] = 32, ["Curse of Agony"] = 32, ["Siphon Life"] = 32,
+    ["Curse of the Elements"] = 32, ["Curse of Weakness"] = 32, ["Immolate"] = 4, ["Moonfire"] = 64,
+    ["Insect Swarm"] = 8, ["Faerie Fire"] = 64, ["Faerie Fire (Feral)"] = 64, ["Rake"] = 1, ["Rip"] = 1 }
+local function onTargetCombat(action, amount, school)
     local ld = lastDebuff
     if not ld or secret(action) or not MISSED[action] then return end
     if GetTime() - ld.at > 0.35 then lastDebuff = nil return end
@@ -472,17 +501,24 @@ local function onTargetCombat(action)
         -- cast come from your pet's (or a friend's) swing on the same mob, and used to wipe the
         -- timer of a DoT that had landed (the tile went grey with the DoT still on the mob).
         if action == "DODGE" or action == "PARRY" or action == "MISS" or action == "DEFLECT" then return end
+        -- A full resist does no damage. Damage with "Resist" is a partial resist of some other hit,
+        -- and a resist of another school is your pet's spell or another DoT's tick: neither means
+        -- this DoT missed. (Corruption went grey with 9 seconds left after a pet hit was resisted.)
+        if secret(amount) or (type(amount) == "number" and amount > 0) then return end
+        local want = DRU.DOT_SCHOOL[ld.name]
+        if want and (secret(school) or (type(school) == "number" and school ~= want)) then return end
         DRU.dotAt[ld.name][ld.key] = nil
         if DRU.dotTrace then DRU.dotTrace("took back " .. ld.name .. ": the mob reported " .. action) end
     end
     lastDebuff = nil
 end
 
-local function timeLeft(name) return (expires[name] or 0) - GetTime() end
+-- Seconds left by our own cast timer, put right by the game's Cooldown Manager when it shows this buff.
+local function timeLeft(name) return (DRU.cdmLeft(name, (expires[name] or 0) - GetTime())) end
 
 -- Is OUR debuff really on the target? "on" (+ aura data), "off", or nil when the
 -- game won't say (combat lock). When it does say, it beats our timers.
-local function targetDebuff(name)
+function DRU.debuffRead(name)
     if not (C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName) then return nil end
     local restricted
     if C_Secrets and C_Secrets.ShouldAurasBeSecret then
@@ -505,6 +541,216 @@ local function targetDebuff(name)
     return "off"
 end
 
+---------------------------------------------------------------------------
+-- The game's Cooldown Manager. In a fight the game hides auras from add-ons, but its own Cooldown
+-- Manager still shows your buffs and your debuffs on the target. CooldownManagerAuras.lua watches the
+-- ones listed below; a real answer from it beats our cast timers. No answer (the aura is not in the
+-- player's Cooldown Manager) = our timers, as before.
+---------------------------------------------------------------------------
+DRU.buffCastAt = {}      -- buff group -> time of our last cast (it takes a moment to land)
+DRU.buffOther = {}       -- buff group -> true when the buff last seen on us was someone else's cast
+DRU.cdmExtra = {}        -- auras asked for by the class cues, added to the list at the next quiet moment
+DRU.cdmAuras = {}        -- reused "aura" tables for targetDebuff
+DRU.CDM_TARGET = { ["Demoralizing Shout"] = true, ["Thunder Clap"] = true, ["Demoralizing Roar"] = true }
+-- What each class cares about. t = our debuff on the target. sec = seconds that matter, part = shares of
+-- its length that matter (both become the "time left" edges read from Tracked Bars). group: "known" = one
+-- watch per member you know, "all" = every member (other players can put them on you), "alias" = other
+-- names of one aura. gone = false: only "it is up" is believed. with = a proc, listed when you know that spell.
+DRU.CDM_CARE = {
+    WARRIOR = {
+        { "Battle Shout", sec = { 10 } }, { "Shield Block" },
+        { "Rend", t = true, part = { 0.3 } }, { "Sunder Armor", t = true, sec = { 5 }, stacks = 5 },
+        { "Demoralizing Shout", t = true, sec = { 5 }, part = { 0.3 } }, { "Thunder Clap", t = true, sec = { 1 } },
+    },
+    PALADIN = {
+        { "Righteous Fury", sec = { 10 } }, { "SEAL", label = "Seal", group = "known", sec = { 2 } },
+        { "BLESSING", label = "Blessing", group = "all", sec = { 10 } },
+        { "AURA", label = "Aura", group = "known" }, { "Holy Shield" },
+    },
+    DRUID = {
+        { "MOTW", label = "Mark of the Wild", group = "all", sec = { 60 } }, { "Thorns", sec = { 30 } },
+        { "Rejuvenation" }, { "Demoralizing Roar", t = true, part = { 0.3 } },
+        { "Moonfire", t = true, part = { 0.3 } }, { "Insect Swarm", t = true, part = { 0.3 } },
+        { "Rake", t = true }, { "Rip", t = true },
+        { "Faerie Fire", t = true, part = { 0.1 } }, { "Faerie Fire (Feral)", t = true, part = { 0.1 } },
+    },
+    WARLOCK = {
+        { "ARMOR", label = "Armor", group = "known", sec = { 60 } },
+        { "SACRIFICE", label = "Demonic Sacrifice", group = "alias", gone = false },
+        { "SOULLINK", label = "Soul Link", group = "known" },
+        { "TRANCE", label = "Shadow Trance", names = { "Shadow Trance", "Nightfall" }, gone = false },
+        { "Corruption", t = true, part = { 0.1, 0.3 } }, { "Bane of Agony", t = true }, { "Curse of Agony", t = true },
+        { "Immolate", t = true, part = { 0.1, 0.3 } }, { "Siphon Life", t = true, part = { 0.1, 0.3 } },
+        { "Curse of the Elements", t = true, part = { 0.1 } }, { "Curse of Weakness", t = true, part = { 0.1 } },
+    },
+    HUNTER = { { "Hunter's Mark", t = true }, { "Serpent Sting", t = true, part = { 0.1 } } },
+    SHAMAN = { { "Flame Shock", t = true, part = { 0.1 } },
+               { "Maelstrom Weapon", with = "Lightning Bolt", stacks = 5, gone = false } },
+    MAGE = { { "Mana Shield" }, { "Fingers of Frost", with = "Ice Lance", gone = false },
+             { "Missile Barrage", with = "Arcane Missiles", gone = false },
+             { "Heating Up", with = "Pyroblast", stacks = 3, gone = false } },
+    ROGUE = { { "Slice and Dice" } },
+    PRIEST = { { "Shadow Word: Pain", t = true, part = { 0.1 } }, { "Devouring Plague", t = true, part = { 0.1 } } },
+}
+
+-- Hand the list to CooldownManagerAuras.lua. Login, spell changes, after a fight: never per frame.
+function DRU.cdmSetup()
+    DRU.cdmDirty = nil
+    local A = DBagsAlertsState.auras
+    if not (A and A.Set and CLASS and DB) then return end
+    local list = {}
+    local function one(name) return { names = { name }, ids = { spell[name] } } end
+    for _, c in ipairs(DRU.CDM_CARE[CLASS] or {}) do
+        local key = c[1]
+        local s = { key = key, unit = c.t and "target" or "player", label = c.label, stacks = c.stacks,
+                    gone = c.gone, members = {}, edges = {} }
+        local names = GROUPS[key] or { key }
+        if c.names then
+            s.members[1] = { names = c.names }
+        elseif c.group == "alias" then
+            if spell[names[1]] then s.members[1] = { names = names, ids = { spell[names[1]] } } end
+        elseif c.group == "all" then
+            local any = false
+            for _, n in ipairs(names) do any = any or spell[n] ~= nil end
+            if any then for _, n in ipairs(names) do s.members[#s.members + 1] = one(n) end end
+        elseif c.group == "known" then
+            for _, n in ipairs(names) do if spell[n] then s.members[#s.members + 1] = one(n) end end
+        elseif spell[key] or (c.with and spell[c.with]) then
+            s.members[1] = one(key)
+        end
+        if #s.members > 0 then
+            for _, sec in ipairs(c.sec or {}) do s.edges[#s.edges + 1] = sec end
+            local d = durationOf(c.group and names[1] or key)
+            for _, share in ipairs(c.part or {}) do s.edges[#s.edges + 1] = math.floor(d * share * 100 + 0.5) / 100 end
+            list[#list + 1] = s
+        end
+    end
+    for _, x in pairs(DRU.cdmExtra) do
+        list[#list + 1] = { key = x.key, unit = x.unit, stacks = x.stacks,
+                            members = { { names = x.names or { x.key }, ids = x.ids or { spell[x.key] } } } }
+    end
+    A.Set(list)
+end
+
+-- true = the game hides auras from add-ons right now (any fight counts: we only re-read buffs out of one)
+function DRU.auraLock()
+    if InCombatLockdown() then return true end
+    if C_Secrets and C_Secrets.ShouldAurasBeSecret then
+        local ok, r = pcall(C_Secrets.ShouldAurasBeSecret)
+        return not ok or secret(r) or r == true
+    end
+    return false
+end
+
+-- What the Cooldown Manager says about one aura: true = up, false = gone, nil = it does not say.
+-- Plain values. The second value is the entry (e.lo / e.hi / e.seconds / e.count). add = a class cue asks
+-- for an aura that is not on the list yet: it is watched from the next quiet moment.
+function DRU.cdmUp(key, unit, add, stacks)
+    local A = DBagsAlertsState.auras
+    if not A then return nil end
+    unit = unit or "player"
+    local up, e = A.Get(unit, key)
+    if not e then
+        local id = unit .. ":" .. key
+        if add and not DRU.cdmExtra[id] then
+            DRU.cdmExtra[id] = { key = key, unit = unit, stacks = stacks }
+            DRU.cdmDirty = true
+        end
+        return nil
+    end
+    if up == false and e.gone == false then return nil, e end
+    return up, e
+end
+
+-- Seconds left on an aura the Cooldown Manager shows as up: the plain seconds, else our own timer kept
+-- inside the band Tracked Bars gives, else our own timer, else nil (up, time not known).
+function DRU.cdmSeconds(e, own)
+    if e.seconds then return e.seconds end
+    if e.lo then
+        local lo, hi = e.lo + 0.01, e.hi - 0.01
+        return math.max(lo, math.min(hi, own or (e.lo > 0 and lo or hi)))
+    end
+    return own
+end
+
+-- A buff / shout we time ourselves (the "expires" timers). Returns the seconds left, and true / false when
+-- the Cooldown Manager decided it (up / gone).
+function DRU.cdmLeft(key, own)
+    local unit = DRU.CDM_TARGET[key] and "target" or "player"
+    if unit == "player" and not DRU.auraLock() then return own end     -- readable: readBuff keeps the timer true
+    local up, e = DRU.cdmUp(key, unit)
+    if up == nil then return own end
+    if up == false then
+        local cast = DRU.buffCastAt[key]
+        if cast and GetTime() - cast < 1.5 then return own end          -- just cast: it is still landing
+        if unit == "player" then
+            -- someone else's buff was on us: the Cooldown Manager may only show our own cast
+            if DRU.buffOther[key] and own > 0 then return own end
+            expires[key] = 0                                             -- gone: drop our timer at once
+        end
+        return 0, false
+    end
+    return DRU.cdmSeconds(e, own > 0 and own or nil) or math.huge, true
+end
+
+-- A buff on you, for the class cues, when the game hides the buff itself: true / false / nil, and the
+-- entry (applications = stacks when known). Only auras that can be yours are asked for.
+DRU.CDM_SELF = { ["Mana Shield"] = true, ["Slice and Dice"] = true }
+function DRU.cdmHas(name, count, always)
+    if not (always or count or spell[name] or DRU.passive[name]) then return nil end
+    local up, e = DRU.cdmUp(name, "player", true, count)
+    if e then e.applications = up == true and e.count or nil end
+    return up, e
+end
+function DRU.cdmFed()
+    local up = DRU.cdmUp("Well Fed", "player", true)
+    if up == true then return true, "Well Fed (Cooldown Manager)" end
+    if up == false then return false, "not fed (Cooldown Manager)" end
+    return nil, "buffs hidden"
+end
+
+-- Our debuff on the target, from the Cooldown Manager: "on" + a small aura table (expirationTime and
+-- applications when known), "off", or nil. "off" also drops our own timer for this mob.
+function DRU.cdmDebuff(name)
+    local up, e = DRU.cdmUp(name, "target")
+    if up == nil then return nil end
+    local now, k, d = GetTime(), targetKey(), durationOf(name)
+    local t = DRU.dotAt[name]
+    local at
+    if name == "Rend" then at = rendAt[k]
+    elseif name == "Sunder Armor" then at = sunder[k] and sunder[k].last
+    elseif t then at = t[k]
+    elseif expires[name] then at = expires[name] - d end
+    if up == false then
+        local cast = DRU.classCastAt and DRU.classCastAt[name]
+        if (at and now - at <= 1) or (cast and now - cast <= 1) then return nil end   -- still landing
+        if name == "Rend" then rendAt[k] = nil
+        elseif name == "Sunder Armor" then sunder[k] = nil
+        elseif t and at and now - at < d + 1 then t[k] = now - d - 1 end   -- ran out early; "was on this mob" stays
+        return "off"
+    end
+    local own = at and d - (now - at) or nil
+    if own and own <= 0 then own = nil end
+    local left = DRU.cdmSeconds(e, own)
+    if left and (e.seconds or e.lo) and (not own or math.abs(own - left) > 0.05) then
+        -- Tracked Bars knows better than our timer: set the timer by it, so the countdown runs on from there
+        if name == "Rend" then rendAt[k] = now - (d - left)
+        elseif name == "Sunder Armor" then if sunder[k] then sunder[k].last = now - (d - left) end
+        elseif t then t[k] = now - (d - left) end
+    end
+    if name == "Sunder Armor" and e.count and sunder[k] then sunder[k].n = math.min(5, e.count) end
+    local a = DRU.cdmAuras[name]
+    if not a then a = { fromCooldownManager = true }; DRU.cdmAuras[name] = a end
+    a.expirationTime, a.applications = left and now + left or nil, e.count
+    return "on", a
+end
+
+local function targetDebuff(name)
+    local real, a = DRU.debuffRead(name)
+    if real ~= nil then return real, a end
+    return DRU.cdmDebuff(name)
+end
+
 -- Out of combat the buff itself is readable: correct our timers and learn lengths.
 local function readBuff(key)
     if InCombatLockdown() or not (C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName) then return end
@@ -519,10 +765,13 @@ local function readBuff(key)
             else
                 expires[key] = math.huge
             end
+            local who = a.sourceUnit
+            DRU.buffOther[key] = (not secret(who) and type(who) == "string" and who ~= "player") or nil
             return
         end
     end
     expires[key] = 0   -- readable, and none of them is on you
+    DRU.buffOther[key] = nil
 end
 
 local function readAll()
@@ -755,7 +1004,8 @@ end
 -- Alerts. Order inside a row = priority (left = most important).
 ---------------------------------------------------------------------------
 local ctx = {}
-DBagsAlertsState = { ctx = ctx, partScale = DRU.partScale, geometry = DRU.geometry, ready = ready }   -- read-only peek for /pa debug and testing
+DBagsAlertsState = { ctx = ctx, partScale = DRU.partScale, geometry = DRU.geometry, ready = ready }
+DBagsAlertsState.dru = DRU   -- read-only peek for /bb debug and testing
 DBagsAlertsState.tankSetup = function()
     if CLASS == "PALADIN" then return DB and DB.tank ~= false end
     if CLASS == "DRUID" then return ctx.form == "bear" end
@@ -765,6 +1015,15 @@ DBagsAlertsState.tankSetup = function()
     end
     return false
 end
+-- Warrior damage spec (Fury or Arms talents, no tank talents). With dual spec the
+-- spellbook changes on a swap, so this follows the spec you are in right now.
+DRU.warDps = function()
+    if CLASS ~= "WARRIOR" then return false end
+    local dps = spell["Bloodthirst"] or spell["Death Wish"] or spell["Reckless Swings"]
+        or spell["Mortal Strike"] or spell["Sweeping Strikes"]
+    return dps and not DBagsAlertsState.tankSetup() and true or false
+end
+DRU.tankOnly = function(st) need(st, not DRU.warDps()) end   -- (no new top-level local: 200 limit)
 
 local WARRIOR_ALERTS = {
     -- DANGER ROW
@@ -773,6 +1032,13 @@ local WARRIOR_ALERTS = {
           need(st, ctx.combat)
           -- Icy Veins: Shield Wall BEFORE the big hits, so warn earlier (50%) while getting hit a lot
           needLowHealth(st, (tankingHard and tankingHard()) and math.max(DB.lowHp, 50) or DB.lowHp)
+          if st.ok and DRU.warDps() then
+              -- no shield tools in a damage spec: Victory Rush heals 10% when it is up
+              if spell["Victory Rush"] and ready("Victory Rush") == true and plain(usable("Victory Rush")) == true then
+                  return "Victory Rush", "LOW HP: VICTORY RUSH"
+              end
+              return nil, "LOW HP"
+          end
           if st.ok then
               local r = ready("Shield Wall")
               if spell["Shield Wall"] and r == true then return "Shield Wall", "SHIELD WALL" end
@@ -782,6 +1048,7 @@ local WARRIOR_ALERTS = {
       end },
     { key = "taunt", row = 1, label = "TAUNT", danger = true, icon = "Taunt",
       test = function(st)
+          DRU.tankOnly(st)
           need(st, ctx.combat and ctx.group and ctx.hostile)
           need(st, ready("Taunt")); need(st, usable("Taunt"))
           if not st.ok then return end
@@ -790,6 +1057,7 @@ local WARRIOR_ALERTS = {
       end },
     { key = "mocking", row = 1, label = "MOCKING BLOW", danger = true, icon = "Mocking Blow",
       test = function(st)
+          DRU.tankOnly(st)
           need(st, ctx.combat and ctx.group and DRU.mockHint ~= nil)
           need(st, ready("Taunt"), true)
           need(st, ready("Mocking Blow"))
@@ -798,6 +1066,7 @@ local WARRIOR_ALERTS = {
       end },
     { key = "rescueShout", row = 1, label = "CHALLENGING SHOUT", danger = true, icon = "Challenging Shout",
       test = function(st)
+          DRU.tankOnly(st)
           need(st, ctx.combat and ctx.group
               and (DRU.shoutCount or 0) >= (DB.shoutMinimum or 3))
           need(st, ready("Taunt"), true)
@@ -820,6 +1089,7 @@ local WARRIOR_ALERTS = {
       end },
     { key = "loose", row = 1, label = "LOOSE", danger = true, icon = "Taunt",
       test = function(st)
+          DRU.tankOnly(st)
           need(st, ctx.combat and ctx.group and (ctx.loose or 0) > 0)
           if st.ok then return nil, "LOOSE MOBS " .. ctx.loose end
       end },
@@ -827,6 +1097,7 @@ local WARRIOR_ALERTS = {
     -- ACTION ROW
     { key = "block", row = 2, label = "SHIELD BLOCK", icon = "Shield Block",
       test = function(st)
+          DRU.tankOnly(st)
           -- Off the GCD: a separate cue, not a replacement for your next attack.
           need(st, ctx.combat and ctx.hostile)
           need(st, UnitIsUnit("targettarget", "player"))
@@ -835,10 +1106,12 @@ local WARRIOR_ALERTS = {
       end },
     { key = "revenge", row = 2, label = "REVENGE", icon = "Revenge",
       test = function(st)
+          DRU.tankOnly(st)
           need(st, ctx.combat and ctx.hostile); need(st, ready("Revenge")); need(st, usable("Revenge"))
       end },
     { key = "slam", row = 2, label = "SHIELD SLAM", icon = "Shield Slam",
       test = function(st)
+          DRU.tankOnly(st)
           need(st, ctx.combat and ctx.hostile); need(st, ready("Shield Slam")); need(st, usable("Shield Slam"))
       end },
     { key = "vrush", row = 2, label = "VICTORY RUSH", icon = "Victory Rush",
@@ -847,12 +1120,14 @@ local WARRIOR_ALERTS = {
       end },
     { key = "clap", row = 2, label = "THUNDER CLAP", icon = "Thunder Clap",
       test = function(st)
+          DRU.tankOnly(st)
           -- Icy Veins tank page: "Use it when ready" - one mob or a pack
           need(st, ctx.combat and ctx.hostile)
           need(st, ready("Thunder Clap")); need(st, usable("Thunder Clap"))
       end },
     { key = "demo", row = 2, label = "DEMO SHOUT", icon = "Demoralizing Shout",
       test = function(st)
+          DRU.tankOnly(st)
           need(st, ctx.combat and ctx.hostile)
           if not st.ok then return end
           local real, aura = targetDebuff("Demoralizing Shout")
@@ -878,7 +1153,8 @@ local WARRIOR_ALERTS = {
           need(st, usable("Cleave"))
           need(st, IsCurrentSpell(spell["Cleave"]), true)
           -- Extra threat on two enemies; leave a buffer for Block and core attacks.
-          local reserve = (spell["Shield Slam"] or (tankingHard and tankingHard())) and 60 or 40
+          -- Fury: Cleave above 60 rage (Wowhead Forever fury rotation).
+          local reserve = (DRU.warDps() or spell["Shield Slam"] or (tankingHard and tankingHard())) and 60 or 40
           needRage(st, reserve, false)
       end },
     { key = "dump", row = 2, label = "SPEND RAGE", icon = "Heroic Strike",
@@ -895,6 +1171,7 @@ local WARRIOR_ALERTS = {
       end },
     { key = "sunder", row = 2, label = "SUNDER", icon = "Sunder Armor",
       test = function(st)
+          DRU.tankOnly(st)
           need(st, ctx.combat and ctx.hostile)
           if not st.ok then return end
           local s = sunder[targetKey()]
@@ -916,6 +1193,7 @@ local WARRIOR_ALERTS = {
       end },
     { key = "rend", row = 2, label = "REND", icon = "Rend",
       test = function(st)
+          DRU.tankOnly(st)
           need(st, ctx.combat and ctx.hostile and not ctx.bleedImmune)
           if not st.ok then return end
           local at = rendAt[targetKey()]
@@ -942,6 +1220,50 @@ local WARRIOR_ALERTS = {
           need(st, ready("Bloodrage")); need(st, usable("Bloodrage"))
           if not st.ok then return end
           if ctx.combat then needRage(st, 20, true) else need(st, ctx.hostile) end
+      end },
+
+    -- FURY (Icy Veins WoW Forever fury-warrior rotation + leveling pages, Wowhead Forever
+    -- fury rotation, read 2026-11-26). Single target: Whirlwind on cooldown, Bloodthirst,
+    -- Execute under 20%, Overpower only when low on rage. Off the GCD: Death Wish on tough
+    -- fights, Reckless Swings above 30% health, Berserker Rage when you need rage.
+    { key = "fWhirl", row = 2, label = "WHIRLWIND", icon = "Whirlwind",
+      test = function(st)
+          need(st, DRU.warDps() and ctx.combat and ctx.hostile and spell["Whirlwind"])
+          need(st, ready("Whirlwind")); need(st, usable("Whirlwind"))
+      end },
+    { key = "fBlood", row = 2, label = "BLOODTHIRST", icon = "Bloodthirst",
+      test = function(st)
+          need(st, DRU.warDps() and ctx.combat and ctx.hostile and spell["Bloodthirst"])
+          need(st, ready("Bloodthirst")); need(st, usable("Bloodthirst"))
+      end },
+    { key = "fOver", row = 2, label = "OVERPOWER", icon = "Overpower",
+      test = function(st)
+          -- Only when the game lights the button (the target dodged) and rage is low (under 25).
+          need(st, DRU.warDps() and ctx.combat and ctx.hostile and spell["Overpower"])
+          need(st, (DRU.classGlow and DRU.classGlow["Overpower"]) or plain(usable("Overpower")) == true)
+          need(st, ready("Overpower"))
+          needRage(st, 25, true)
+      end },
+    { key = "fDeath", row = 2, label = "DEATH WISH", icon = "Death Wish",
+      test = function(st)
+          need(st, DRU.warDps() and ctx.combat and ctx.hostile and spell["Death Wish"])
+          need(st, ctx.elite or (ctx.enemies or 0) >= 2)
+          need(st, ready("Death Wish")); need(st, usable("Death Wish"))
+      end },
+    { key = "fReck", row = 2, label = "RECKLESS SWINGS", icon = "Reckless Swings",
+      test = function(st)
+          -- it costs health: only above 30% (Wowhead Forever fury leveling tips)
+          need(st, DRU.warDps() and ctx.combat and ctx.hostile and spell["Reckless Swings"])
+          DRU.needUnitHP(st, "player", math.max(30, DB.lowHp), false, true)
+          need(st, ready("Reckless Swings")); need(st, usable("Reckless Swings"))
+      end },
+    { key = "fBerserk", row = 2, label = "BERSERKER RAGE", icon = "Berserker Rage",
+      test = function(st)
+          -- with Improved Berserker Rage it gives rage: press it when you are low
+          need(st, DRU.warDps() and ctx.combat and ctx.hostile and spell["Berserker Rage"]
+              and DRU.passive["Improved Berserker Rage"] == true)
+          need(st, ready("Berserker Rage")); need(st, usable("Berserker Rage"))
+          needRage(st, 30, true)
       end },
 }
 
@@ -1360,6 +1682,63 @@ do
     end
     local function demo() return spell["Soul Link"] or DRU.passive["Demonic Brand"] end
     local function sAndF() return DRU.passive["Shadow and Flame"] end
+    -- Affliction = more than half your talent points in Affliction (read at most every 5 sec).
+    -- Forever keeps talents in one C_Traits tree (Warlock = 1116); the old GetTalentTabInfo
+    -- reports no tabs there. Affliction's nodes are listed so we can count its points.
+    local AFF_NODES = { 105921, 105925, 105924, 105923, 105922, 105920, 105919, 105918, 105916,
+        105917, 110876, 105914, 105913, 105912, 105911, 105910, 105909 }
+    local affAt, affIs = -10, false
+    local function traitPoints()
+        if not (C_Traits and C_Traits.GetNodeInfo and C_Traits.GetTreeNodes and C_ClassTalents
+            and C_ClassTalents.GetActiveConfigID) then return nil end
+        local okC, cfg = pcall(C_ClassTalents.GetActiveConfigID)
+        if not okC or type(cfg) ~= "number" or secret(cfg) then return nil end
+        local function rank(id)
+            local ok, n = pcall(C_Traits.GetNodeInfo, cfg, id)
+            if not ok or type(n) ~= "table" or sectable(n) then return 0 end
+            local r = n.activeRank or n.ranksPurchased or n.currentRank
+            return (type(r) == "number" and not secret(r)) and r or 0
+        end
+        local aff, all = 0, 0
+        for _, id in ipairs(AFF_NODES) do aff = aff + rank(id) end
+        local okT, ids = pcall(C_Traits.GetTreeNodes, 1116)
+        if okT and type(ids) == "table" and not sectable(ids) then
+            for _, id in ipairs(ids) do all = all + rank(id) end
+        end
+        return aff, all
+    end
+    function DRU.aff()
+        local now = GetTime()
+        if now - affAt < 5 then return affIs end
+        affAt = now
+        local best, bestName = 0, nil
+        local okN, n = pcall(GetNumTalentTabs or function() return 0 end)
+        n = okN and plain(n, 0) or 0
+        for i = 1, (type(n) == "number" and n or 0) do
+            local ok, a1, a2, a3, _, a5 = pcall(GetTalentTabInfo, i)
+            if ok then
+                local name, pts = a2, a5
+                if type(a3) == "number" then name, pts = a1, a3 end
+                pts = plain(pts, 0)
+                if type(pts) == "number" and pts > best and type(name) == "string" and not secret(name) then
+                    best, bestName = pts, name
+                end
+            end
+        end
+        local aff, all
+        if bestName then
+            affIs = bestName == "Affliction"
+        else
+            aff, all = traitPoints()
+            affIs = aff ~= nil and aff > 0 and aff * 2 > (all or 0)
+        end
+        if DB and not DRU.probed then           -- one note per session: what this client reports
+            DRU.probed = true
+            DB.talentProbe = "tabs=" .. tostring(n) .. " | best=" .. tostring(bestName) .. "/" .. tostring(best)
+                .. " | traits aff=" .. tostring(aff) .. " all=" .. tostring(all) .. " | aff=" .. tostring(affIs)
+        end
+        return affIs
+    end
     local function bane() return spell["Bane of Agony"] and "Bane of Agony" or (spell["Curse of Agony"] and "Curse of Agony") end
     local function lives(st, pct) if not ctx.elite then needTargetAbove(st, pct) end end   -- will it live a while?
     local function fight(st) need(st, ctx.combat and ctx.hostile) end
@@ -1381,6 +1760,7 @@ do
             end
             if not hidden then return false end
         end
+        if DRU.cdmUp("TRANCE") == true then return true end      -- the Cooldown Manager shows the proc
         return tranceAt ~= nil and GetTime() - tranceAt < 10
     end
     local wf = CreateFrame("Frame")
@@ -1491,7 +1871,8 @@ do
           end },
         { key = "immolate", row = 2, label = "IMMOLATE", icon = "Immolate",
           test = function(st)
-              fight(st); need(st, spell["Immolate"])
+              -- Affliction skips it (Icy Veins: Corruption + Agony + wand/Shadow Bolt do the work)
+              fight(st); need(st, spell["Immolate"] and not DRU.aff())
               DRU.needDot(st, "Immolate", 0.1)
               need(st, usable("Immolate"))
               lives(st, 40)
@@ -1640,13 +2021,15 @@ do
     end
 
     local function aura(unit, name, filter)
+        -- hidden by the game: your own buffs can still come from the Cooldown Manager
+        local mine = unit == "player" and filter == "HELPFUL"
         if not C_UnitAuras or not C_UnitAuras.GetAuraDataBySpellName then return nil end
         if C_Secrets and C_Secrets.ShouldAurasBeSecret then
             local ok, restricted = pcall(C_Secrets.ShouldAurasBeSecret)
-            if not ok or plain(restricted) ~= false then return nil end
+            if not ok or plain(restricted) ~= false then return mine and (DRU.cdmHas(name)) or nil end
         end
         local ok, data = pcall(C_UnitAuras.GetAuraDataBySpellName, unit, name, filter)
-        if not ok or secret(data) or sectable(data) then return nil end
+        if not ok or secret(data) or sectable(data) then return mine and (DRU.cdmHas(name)) or nil end
         return data ~= nil
     end
 
@@ -1822,30 +2205,37 @@ do
     -- our own timed buff ran out (by our cast time; unknown counts as out)
     local function faded(name, seconds)
         local at = castAt[name]
+        -- the Cooldown Manager shows the buff itself (not while a fresh cast is still landing)
+        if DRU.CDM_SELF[name] and DRU.auraLock() and not (at and GetTime() - at < 1.5) then
+            local up = DRU.cdmUp(name, "player", true)
+            if up ~= nil then return not up end
+        end
         return not at or GetTime() - at >= seconds
     end
     -- a buff on you, read plainly: true, false, or nil when the game hides it
-    local function has(name)
-        if not (C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName) then return nil end
+    -- (when the game hides it: the Cooldown Manager's answer, if the buff is in there)
+    local function has(name, count)
+        if not (C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName) then return DRU.cdmHas(name, count) end
         if C_Secrets and C_Secrets.ShouldAurasBeSecret then
             local okR, restricted = pcall(C_Secrets.ShouldAurasBeSecret)
-            if not okR or plain(restricted) ~= false then return nil end
+            if not okR or plain(restricted) ~= false then return DRU.cdmHas(name, count) end
         end
         local ok, data = pcall(C_UnitAuras.GetAuraDataBySpellName, "player", name, "HELPFUL")
-        if not ok or secret(data) or sectable(data) then return nil end
+        if not ok or secret(data) or sectable(data) then return DRU.cdmHas(name, count) end
         return data ~= nil, data
     end
-    local function stacks(name)
-        local on, data = has(name)
+    local function stacks(name, count)
+        local on, data = has(name, count)
         local n = on and type(data) == "table" and plain(data.applications)
         return type(n) == "number" and n or nil
     end
-    -- a proc: the buff when readable, else the game's glow on the spell it empowers
+    -- a proc: the buff when readable (or shown by the Cooldown Manager), else the game's glow on the
+    -- spell it empowers
     local function proc(buff, spellName, count)
         if count then
-            local n = stacks(buff)
+            local n = stacks(buff, count)
             if n then return n >= count end
-        elseif has(buff) == true then
+        elseif has(buff) == true or DRU.cdmHas(buff, nil, true) == true then
             return true
         end
         return glow[spellName] == true
@@ -2042,7 +2432,24 @@ do
     local function elemental()
         return (DRU.passive["Elemental Focus"] or spell["Elemental Mastery"]) and not spell["Stormstrike"]
     end
+    -- Call of Flame makes Flame Shock burn longer (12 sec, 21 with all 3 points). The real length
+    -- is learned the first time the game shows the burn; until then, if the spell text still says
+    -- the base 12, count the full 21 so the cue never asks for a refresh over a live burn.
+    DRU.durFix = DRU.durFix or {}
+    DRU.durFix["Flame Shock"] = function(n)
+        if DRU.passive["Call of Flame"] and n <= 12 then return 21 end
+    end
+    -- your fire totem is standing: true / false, a hidden value in combat, or nil when the game
+    -- has no totem reader (then Fire Nova is never asked for)
+    local function fireTotem()
+        if not GetTotemInfo then return nil end
+        local ok, have = pcall(GetTotemInfo, 1)
+        if not ok then return nil end
+        return have
+    end
     DRU.SHAMAN_ALERTS = {
+        { key = "sKick", row = 1, label = "STOP CAST", icon = "Earth Shock", danger = true,
+          test = function(st) fight(st); can(st, "Earth Shock"); castingTarget(st) end },
         { key = "sHeal", row = 1, label = "HEAL YOURSELF", icon = "Healing Wave", danger = true,
           test = function(st)
               local name = firstKnown({ "Lesser Healing Wave", "Healing Wave" })
@@ -2061,8 +2468,9 @@ do
           end },
         { key = "sFlame", row = 2, label = "FLAME SHOCK", icon = "Flame Shock",
           test = function(st)
-              -- Elemental always; melee only in a group, where the fight lasts
-              fight(st); need(st, spell["Flame Shock"] and (elemental() or ctx.group))
+              -- Elemental always; melee in a group, where the fight lasts, and always at 60
+              fight(st); need(st, spell["Flame Shock"]
+                  and (elemental() or ctx.group or (plain(UnitLevel("player"), 1) or 1) >= 60))
               DRU.needDot(st, "Flame Shock", 0.1)
               need(st, ready("Flame Shock")); need(st, usable("Flame Shock")); lives(st, 40)
           end },
@@ -2072,11 +2480,23 @@ do
           test = function(st) fight(st); need(st, elemental() and spell["Lightning Bolt"]); need(st, usable("Lightning Bolt")) end },
         { key = "sEarth", row = 2, label = "EARTH SHOCK", icon = "Earth Shock",
           test = function(st) fight(st); can(st, "Earth Shock") end },
+        -- filler: blasts around your fire totem, costs a lot of mana
+        { key = "sNova", row = 2, label = "FIRE NOVA", icon = "Fire Nova",
+          test = function(st)
+              local totem = fireTotem()
+              fight(st); need(st, spell["Fire Nova"] and totem ~= nil)
+              if not st.ok then return end
+              need(st, totem); need(st, ready("Fire Nova")); need(st, usable("Fire Nova"))
+              needRage(st, 50)
+          end },
+        { key = "sRage", row = 2, label = "RAGE OF THE FARSEER", icon = "Rage of the Farseer",
+          test = function(st)
+              fight(st); need(st, ctx.elite or (ctx.enemies or 0) >= 2); can(st, "Rage of the Farseer")
+          end },
 
         { key = "sShield", row = 2, label = "SHIELD", icon = "Lightning Shield",
           test = function(st)
-              local name = elemental() and firstKnown({ "Water Shield", "Lightning Shield" })
-                  or firstKnown({ "Lightning Shield", "Water Shield" })
+              local name = firstKnown({ "Water Shield", "Lightning Shield" })
               need(st, calm() and name)
               need(st, has("Lightning Shield") == false and has("Water Shield") == false)
               return name, "SHIELD"
@@ -2088,7 +2508,7 @@ do
               need(st, calm() and name and weaponBare())
               return name, "WEAPON"
           end },
-        lowMana({ "Mana Spring Totem", "Shamanistic Rage", "Lightning Shield" }),
+        lowMana({ "Mana Spring Totem", "Water Shield" }),
     }
 
     ---------------------------------------------------------------- Priest (in combat)
@@ -2155,9 +2575,10 @@ local CLASS_ALERTS = { WARRIOR = WARRIOR_ALERTS, PALADIN = PALADIN_ALERTS, DRUID
 local SPOT = {
     WARRIOR = {
         danger = { "lowhp", "kick", "taunt", "rescueShout", "mocking", "loose" },
-        next   = { "revenge", "slam", "vrush", "clap", "sunder", "execute" },
+        -- tank keys and Fury keys never light in the same spec, so one list holds both
+        next   = { "revenge", "slam", "vrush", "clap", "sunder", "execute", "fWhirl", "fBlood", "fOver" },
         buff   = { "demo", "rend", "shout" },               -- upkeep: never buried under the rotation
-        extra  = { "block", "cleave", "dump", "bloodrage" },   -- off the global cooldown: press any time
+        extra  = { "block", "fDeath", "fReck", "cleave", "dump", "fBerserk", "bloodrage" },   -- off the GCD
     },
     PALADIN = {
         danger = { "lowhp", "kick", "taunt", "loose" },
@@ -2192,11 +2613,13 @@ SPOT.HUNTER = { danger = { "hMend", "hFeign" },
 SPOT.ROGUE = { danger = { "rEvasion" },
     next = { "rStealth", "rOpen", "rRiposte", "rSlice", "rEvis", "rStrike" },
     buff = { "rPoison" }, extra = { "rFlurry", "rRush" } }
-SPOT.SHAMAN = { danger = { "sHeal" },
-    next = { "sStorm", "sMael", "sFlame", "sChain", "sBolt", "sEarth" },
-    buff = { "sShield", "sImbue" }, extra = { "lowmana" } }
+SPOT.SHAMAN = { danger = { "sHeal", "sKick" },
+    next = { "sStorm", "sMael", "sFlame", "sChain", "sBolt", "sEarth", "sNova" },
+    buff = { "sShield", "sImbue" }, extra = { "sRage", "lowmana" } }
 DRU.warriorSingleNext = SPOT.WARRIOR.next
-DRU.warriorPackNext = { "clap", "revenge", "slam", "vrush", "sunder", "execute" }
+DRU.warriorPackNext = { "clap", "revenge", "slam", "vrush", "sunder", "execute", "fWhirl", "fBlood", "fOver" }
+-- Fury (Icy Veins Forever): Whirlwind > Bloodthirst > Execute; same order on packs
+DRU.warriorFuryNext = { "fWhirl", "fBlood", "execute", "vrush", "fOver", "revenge", "slam", "clap", "sunder" }
 local SPOT_SIZE = { danger = 64, next = 64, buff = 44, extra = 64 }   -- big, easy to see
 
 -- Racials (Wowhead WoW Forever race pages, Nov 2026). Every class gets them; an alert
@@ -2420,7 +2843,7 @@ local CLASSIC_TEX = "Interface\\TargetingFrame\\UI-StatusBar"
 local EDGE = { edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 12,
                insets = { left = 3, right = 3, top = 3, bottom = 3 } }
 local GOLD = { 0.86, 0.72, 0.42 }
--- The shared floating layout is flat; the previous layout remains available with /pa oldlook.
+-- The shared floating layout is flat; the previous layout remains available with /bb oldlook.
 local function classic() return not DRU.lux and (not DB or DB.style ~= "clean") end
 local function goldFrame(parent, pad)
     local f = CreateFrame("Frame", nil, parent, BackdropTemplateMixin and "BackdropTemplate" or nil)
@@ -2660,7 +3083,7 @@ local CLASS_CDS = {
     -- Rotation buttons are left out: the big icons already tell you when to press them.
     -- This row is for emergency + utility cooldowns you want to know are ready in advance.
     WARRIOR = { "Shield Wall", "Last Stand", "Retaliation", "Challenging Shout", "Concussion Blow",
-        "Intimidating Shout", "Berserker Rage" },
+        "Intimidating Shout", "Berserker Rage", "Recklessness", "Death Wish", "Pummel" },
     PALADIN = { "Templar's Bulwark", "Divine Protection", "Divine Shield", "Lay on Hands",
         "Blessing of Protection", "Blessing of Freedom" },
     DRUID = { "Barkskin", "Frenzied Regeneration", "Innervate", "Tranquility", "Challenging Roar", "Dash" },
@@ -2669,7 +3092,7 @@ local CLASS_CDS = {
 CLASS_CDS.MAGE = { "Frost Nova", "Blink", "Counterspell", "Ice Barrier", "Ice Block", "Evocation", "Cold Snap", "Presence of Mind", "Combustion", "Arcane Power" }
 CLASS_CDS.HUNTER = { "Feign Death", "Disengage", "Intimidation", "Bestial Wrath", "Rapid Fire", "Deterrence", "Scatter Shot", "Concussive Shot" }
 CLASS_CDS.ROGUE = { "Kick", "Gouge", "Evasion", "Sprint", "Vanish", "Blade Flurry", "Adrenaline Rush", "Kidney Shot", "Blind" }
-CLASS_CDS.SHAMAN = { "Earth Shock", "Stormstrike", "Grounding Totem", "Elemental Mastery", "Nature's Swiftness", "Shamanistic Rage", "Bloodlust", "Heroism" }
+CLASS_CDS.SHAMAN = { "Earth Shock", "Stormstrike", "Grounding Totem", "Elemental Mastery", "Nature's Swiftness", "Rage of the Farseer" }
 CLASS_CDS.PRIEST = { "Fade", "Psychic Scream", "Desperate Prayer", "Inner Focus", "Power Infusion", "Penance", "Prayer of Mending" }
 for _, list in pairs(CLASS_CDS) do
     for _, n in ipairs(DRU.RACIAL_CDS or {}) do list[#list + 1] = n end
@@ -2808,6 +3231,7 @@ local function layoutStack()
         end
     end
     local base = main:GetFrameLevel() + 5
+    if DRU.labPlace then DRU.labPlace(pos, 1, 0, 0) end
     for spot, keys in pairs(sp) do
         local p = pos[spot]
         for i, key in ipairs(keys) do
@@ -2874,7 +3298,12 @@ local function layout()
     DRU.caster = CLASS == "WARLOCK" or CLASS == "PRIEST" or CLASS == "MAGE" or (CLASS == "DRUID" and ctx.form ~= "bear" and ctx.form ~= "cat")
     DRU.lux = DB.lux ~= false and DB.stack ~= false and SPOT[CLASS] ~= nil
     for _, a in ipairs(ALERTS) do if not a.root then makeSlot(a) end end
-    if DRU.lux and DRU.layoutCaster then DRU.layoutCaster(); return end
+    if DRU.labPlace then DRU.labPlace(nil) end
+    if DRU.lux and DRU.layoutCaster then
+        DRU.layoutCaster()
+        if DRU.labApply then DRU.labApply() end
+        return
+    end
     if DRU.hideCaster then DRU.hideCaster() end
     ring:Hide()
     for _, f in pairs(slotBG) do f:Hide() end
@@ -2988,6 +3417,7 @@ local function layout()
     main:EnableMouseWheel(not DB.locked)
     main.bg:SetShown(not DB.locked)
     if DBagsAlertsState.placeClickers then DBagsAlertsState.placeClickers() end   -- right-click menus follow
+    if DRU.labApply then DRU.labApply() end
 end
 
     -- Between-pull cues: out of combat the HUD is dimmed, so these ignore that and show a word.
@@ -3125,7 +3555,7 @@ end
         a.c:Hide()                                  -- the row below the bars shows it instead
     end
     function DRU.restSize(a, words) a.restWord = words end
-    -- /pa why: what each between-pull check sees right now
+    -- /bb why: what each between-pull check sees right now
     function DRU.restWhy(say)
         local function pct(u)
             local h, m = UnitHealth(u), UnitHealthMax(u)
@@ -3293,6 +3723,8 @@ end
 
 -- Where the "spend rage" line is right now: higher while you're tanking hard.
 spendLine = function()
+    -- Fury: Heroic Strike only above 65 rage (Icy Veins + Wowhead Forever fury rotation)
+    if DRU.warDps() then return DB.dumpFury or 65 end
     if tankingHard() then return math.max(DB.dumpAt, DB.dumpTank or 90) end
     return DB.dumpAt
 end
@@ -3316,6 +3748,10 @@ local function updateAdvice()
     -- Pick the plain sentence for the middle zone. Only readable facts decide the words;
     -- the rage amount (maybe secret) only decides which zone's sentence you see.
     local mid = "Keep 10 for Shield Block"
+    if DRU.warDps() then
+        hard = false
+        mid = spell["Bloodthirst"] and "Keep 30 for Bloodthirst" or "Keep rage for your attacks"
+    end
     if hard then
         local blockNow = spell["Shield Block"] and ready("Shield Block") == true and timeLeft("Shield Block") <= 0.3
         local clapNow = many and spell["Thunder Clap"] and ready("Thunder Clap") == true and timeLeft("Thunder Clap") <= 1
@@ -3525,6 +3961,7 @@ local function rangeOf(name, isMelee)
     if close == false and (r == nil or secret(r) or r == true) then r = false end
     return r
 end
+DRU.rangeOf = rangeOf      -- also used by the ATTACK! reminder
 local ringState
 -- Color every icon in the big-icon stack (only one is ever visible).
 local function tintNext(g, b)
@@ -3830,7 +4267,8 @@ local function update()
     if CLASS == "WARRIOR" then
         -- Use only the existing readable enemy count, never hidden cooldown/health values.
         -- The same ordering drives both the big icon layers and the cooldown-strip glow.
-        local keys = (ctx.enemies or 0) >= 2 and DRU.warriorPackNext or DRU.warriorSingleNext
+        local keys = DRU.warDps() and DRU.warriorFuryNext
+            or (ctx.enemies or 0) >= 2 and DRU.warriorPackNext or DRU.warriorSingleNext
         SPOT.WARRIOR.next = keys
         if DB.stack ~= false then
             local base = main:GetFrameLevel() + (DRU.lux and 10 or 5)
@@ -4078,7 +4516,8 @@ do   -- caster look (warlock): cast bar under your mana + a row of DoT timers
     local function dotList()
         local list = {}
         for _, n in ipairs({ "Corruption", "Bane of Agony", "Curse of Agony", "Immolate", "Siphon Life" }) do
-            if spell[n] and not (n == "Curse of Agony" and spell["Bane of Agony"]) then list[#list + 1] = n end
+            if spell[n] and not (n == "Curse of Agony" and spell["Bane of Agony"])
+                and not (n == "Immolate" and DRU.aff and DRU.aff()) then list[#list + 1] = n end   -- Affliction skips Immolate
         end
         local curse = spell["Curse of the Elements"] and "Curse of the Elements" or (spell["Curse of Weakness"] and "Curse of Weakness")
         if curse then list[#list + 1] = curse end
@@ -4305,7 +4744,8 @@ do   -- Shared floating HUD: class/form-specific timers, no enclosing panel.
         else names = {"Corruption", "Bane of Agony", "Curse of Agony", "Immolate", "Siphon Life"} end
         local list = {}
         for _, n in ipairs(names) do
-            if spell[n] and not (n == "Curse of Agony" and spell["Bane of Agony"]) then list[#list + 1] = n end
+            if spell[n] and not (n == "Curse of Agony" and spell["Bane of Agony"])
+                and not (n == "Immolate" and DRU.aff and DRU.aff()) then list[#list + 1] = n end   -- Affliction skips Immolate
         end
         if CLASS == "WARLOCK" then
             local curse = firstKnown({"Curse of the Elements", "Curse of Weakness"})
@@ -4575,6 +5015,7 @@ do   -- Shared floating HUD: class/form-specific timers, no enclosing panel.
         local _,_,cueX,cueY=DRU.geometry("alerts")
         local pos = { next = {PAD - NEXT * alertScale - 10, -actionTop, NEXT}, danger = {width + 2, -actionTop, 28},
                       extra = {width + 2, -actionTop - 34 * alertScale, 28}, buff = {width + 2, -actionTop - 68 * alertScale, 28} }
+        if DRU.labPlace then DRU.labPlace(pos, alertScale, cueX, cueY) end
         local byKey = {}
         for _, a in ipairs(ALERTS) do
             a.root:Hide(); a.root:SetScale(alertScale); a.inSpot = false; byKey[a.key] = a
@@ -5022,8 +5463,13 @@ do   -- missing buff reminder (own block: Lua's 200 top-level locals limit)
                     end
                 end
             end
-            local mine = timeLeft(cfg.buff)
+            local mine = (expires[cfg.buff] or 0) - now
             local seen = seenEnd and (seenEnd - now) or 0
+            -- the game hides the buff: its Cooldown Manager may still show it. A real "up" or "gone"
+            -- from there beats both of our remembered end times.
+            local left, up = DRU.cdmLeft(cfg.buff, math.max(mine, seen))
+            if up == false then seenEnd = nil; seenNone = true; return left end
+            if up == true then return left end
             -- never seen it either way and no cast of ours: don't guess "missing"
             if not seenEnd and not seenNone and mine <= 0 then return 999 end
             return math.max(mine, seen)
@@ -5100,9 +5546,9 @@ do   -- stance reminder (own block: Lua's 200 top-level locals limit)
     fa:SetFromAlpha(1); fa:SetToAlpha(0.25); fa:SetDuration(0.4)
     DBagsAlertsState.stanceNag = f
 
-    -- is Defensive Stance the active stance? true / false, or nil when we can't tell
-    local function inDefensive()
-        local id = spell["Defensive Stance"]
+    -- is this stance the active one? true / false, or nil when we can't tell
+    local function inStance(stance)
+        local id = spell[stance]
         if not id or not GetNumShapeshiftForms or not GetShapeshiftFormInfo then return nil end
         local okN, n = pcall(GetNumShapeshiftForms)
         if not okN or secret(n) or not n then return nil end
@@ -5110,14 +5556,21 @@ do   -- stance reminder (own block: Lua's 200 top-level locals limit)
             local ok, _, active, _, sid = pcall(GetShapeshiftFormInfo, i)
             if ok and not secret(sid) and not secret(active) then
                 local okName, nm = pcall(C_Spell.GetSpellName, sid)
-                if sid == id or (okName and nm == "Defensive Stance") then return active and true or false end
+                if sid == id or (okName and nm == stance) then return active and true or false end
             end
         end
         return nil
     end
+    local function inDefensive() return inStance("Defensive Stance") end
     DBagsAlertsState.inDefensive = inDefensive
+    -- Fury (Icy Veins Forever): stay in Berserker; Battle only for a quick Overpower.
+    local function wanted()
+        if DRU.warDps() and spell["Berserker Stance"] then return "Berserker Stance", "BERSERKER", 3 end
+        if DRU.warDps() then return nil end
+        return "Defensive Stance", "DEFENSIVE", 2
+    end
 
-    local offSince
+    local offSince, shownStance
     local t = 0
     local drv = CreateFrame("Frame")
     drv:SetScript("OnUpdate", function(_, e)
@@ -5127,12 +5580,16 @@ do   -- stance reminder (own block: Lua's 200 top-level locals limit)
         pcall(function()
             local want = DB and DB.stanceNag ~= false and CLASS == "WARRIOR" and ctx.combat and ctx.hostile
                          and not UnitIsDeadOrGhost("player")
-            local def = want and inDefensive()
-            if want and def == false then
+            local stance, word, grace
+            if want then stance, word, grace = wanted() end
+            local def = stance and inStance(stance)
+            if stance and def == false then
                 offSince = offSince or GetTime()
-                if GetTime() - offSince >= 2 then
-                    if not f:IsShown() then
-                        f.icon:SetTexture(C_Spell.GetSpellTexture(spell["Defensive Stance"]) or DEFAULT_ICON)
+                if GetTime() - offSince >= grace then
+                    if not f:IsShown() or shownStance ~= stance then
+                        shownStance = stance
+                        f.text:SetText(word)
+                        f.icon:SetTexture(C_Spell.GetSpellTexture(spell[stance]) or DEFAULT_ICON)
                         f.gold:SetShown(classic()); f.glow:SetShown(not DRU.lux)
                         f:SetSize(DRU.lux and 40 or 64, DRU.lux and 40 or 64)
                         styleText(f.text, DRU.lux and 12 or 22, 1, 0.3, 0.25)
@@ -5198,15 +5655,15 @@ do   -- eat-food reminder (own block: Lua's 200 top-level locals limit)
         return a ~= nil
     end
     -- Out of combat buffs are readable; the "secret" flag is only trusted in combat
-    -- (this only runs out of combat anyway). Second value = which buff, for /pa food.
+    -- (this only runs out of combat anyway). Second value = which buff, for /bb food.
     local function fed()
         if not C_UnitAuras then return nil, "no aura API" end
         if InCombatLockdown() and C_Secrets and C_Secrets.ShouldAurasBeSecret then
             local ok, r = pcall(C_Secrets.ShouldAurasBeSecret)
-            if not ok or secret(r) or r == true then return nil, "buffs hidden" end
+            if not ok or secret(r) or r == true then return DRU.cdmFed() end
         end
         local wf, food, fd = hasAura("Well Fed"), hasAura("Food"), hasAura("Food & Drink")
-        if wf == nil then return nil, "buffs hidden" end
+        if wf == nil then return DRU.cdmFed() end       -- hidden: the Cooldown Manager may show it
         if wf then return true, "Well Fed" end
         if food or fd then return true, "eating" end
         return false, "not fed"
@@ -5216,6 +5673,12 @@ do   -- eat-food reminder (own block: Lua's 200 top-level locals limit)
     local isFood = {}
     local function wellFedFood(id)
         if isFood[id] ~= nil then return isFood[id] end
+        -- only real food (a Consumable item). A cooking recipe's tooltip also says "well fed"
+        -- (it shows the food it teaches), so recipes and plans never count.
+        if C_Item and C_Item.GetItemInfoInstant then
+            local okI, _, _, _, _, _, classID = pcall(C_Item.GetItemInfoInstant, id)
+            if okI and type(classID) == "number" and classID ~= 0 then isFood[id] = false return false end
+        end
         if not (C_TooltipInfo and C_TooltipInfo.GetItemByID) then return false end
         local ok, data = pcall(C_TooltipInfo.GetItemByID, id)
         if not ok or type(data) ~= "table" or sectable(data) or type(data.lines) ~= "table" then return nil end
@@ -5245,7 +5708,7 @@ do   -- eat-food reminder (own block: Lua's 200 top-level locals limit)
         if not (C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerItemInfo) then return nil end
         local myLevel = plain(UnitLevel("player"), 1) or 1
         local best, bestLvl, bestIcon
-        local seen, done = {}, {}         -- what we looked at, for /pa food
+        local seen, done = {}, {}         -- what we looked at, for /bb food
         for bag = 0, 4 do
             local okN, n = pcall(C_Container.GetContainerNumSlots, bag)
             for slot = 1, (okN and type(n) == "number" and n or 0) do
@@ -5273,7 +5736,7 @@ do   -- eat-food reminder (own block: Lua's 200 top-level locals limit)
         driven = false
         b:Hide()
     end
-    -- why the button is hidden, for "/pa food" and "check logs" (saved in DBagsAlertsDB)
+    -- why the button is hidden, for "/bb food" and "check logs" (saved in DBagsAlertsDB)
     local function note(why, extra)
         if DB then DB.foodDebug = { why = why, extra = extra, at = date and date("%H:%M:%S") or "" } end
     end
@@ -5304,6 +5767,7 @@ do   -- eat-food reminder (own block: Lua's 200 top-level locals limit)
         end
     end
     DBagsAlertsState.foodUpdate = update
+    DBagsAlertsState.fed = fed
 
     local ev = CreateFrame("Frame")
     for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "BAG_UPDATE_DELAYED", "PLAYER_REGEN_ENABLED", "PLAYER_LEVEL_UP" }) do
@@ -5356,7 +5820,7 @@ do   -- weapon stone reminder (own block: Lua's 200 top-level locals limit)
         else
             GameTooltip:SetText(self.need or "Weapon stone", 1, 0.82, 0.2)
             GameTooltip:AddLine("No stone in your bags. Blacksmiths make them; trade goods vendors and the Auction House sell them.", 1, 1, 1, true)
-            GameTooltip:AddLine("Turn this off: /pa > Show if I have none.", 0.7, 0.7, 0.7, true)
+            GameTooltip:AddLine("Turn this off: /bb > Show if I have none.", 0.7, 0.7, 0.7, true)
         end
         GameTooltip:Show()
     end)
@@ -5648,6 +6112,132 @@ do   -- cursor ring (own block: Lua's 200 top-level locals limit)
     end)
 end   -- cursor ring
 
+do   -- next-button partner (own block: Lua's 200 top-level locals limit)
+    -- A partner add-on (not released) can show the next button to press. With both
+    -- loaded, two next buttons flash side by side. DB.labMode picks who shows it:
+    --   "bb"  = Battle Buddy (the default, nothing changes)
+    --   "off" = Battle Buddy hides its next + extra cues, Lab keeps its own place
+    --   "lab" = same, and Lab draws its icons in Battle Buddy's own spots
+    -- The cues only hide while Lab really has a button list for this character.
+    -- Danger, buff reminders, bars and party tools never change. Without Lab loaded
+    -- nothing here does anything and no setting is shown.
+    local MODES = { bb = "Battle Buddy", off = "Off", lab = "Lab" }
+    local ORDER = { bb = "off", off = "lab", lab = "bb" }
+    local spots, sizes, trims, listeners = {}, {}, {}, {}
+    local hiding = false
+    local function partner()
+        local lab = _G.BattleBuddyLab
+        return type(lab) == "table" and lab or nil
+    end
+    local function mode()
+        return DB and MODES[DB.labMode] and DB.labMode or "bb"
+    end
+    -- Called by the layouts. pos = the layout's spot table ({x, y, size} each); nil = no spots.
+    DRU.labPlace = function(pos, scale, dx, dy)
+        wipe(sizes)
+        if not pos or not partner() then return end
+        for _, name in ipairs({ "next", "extra" }) do
+            local p = pos[name]
+            if p then
+                local f = spots[name]
+                if not f then f = CreateFrame("Frame", nil, main); spots[name] = f end
+                f:ClearAllPoints(); f:SetScale(scale); f:SetSize(p[3], p[3])
+                f:SetPoint("TOPLEFT", main, "TOPLEFT", (p[1] + dx) / scale, (p[2] + dy) / scale)
+                f:SetFrameLevel(main:GetFrameLevel() + 10)
+                f:Show()
+                sizes[name] = p[3]
+            end
+        end
+    end
+    -- Hide or bring back the next + extra cues. Plain show/hide of our own frames, so it
+    -- is fine in combat too. Eat / drink style reminders that share the extra spot stay.
+    DRU.labApply = function()
+        local lab = partner()
+        local hide = false
+        if lab and mode() ~= "bb" and type(lab.IsDriving) == "function" then hide = lab.IsDriving() and true or false end
+        hiding = hide
+        local sp = SPOT[CLASS]
+        if sp and ALERTS then
+            local byKey = {}
+            for _, a in ipairs(ALERTS) do byKey[a.key] = a end
+            for _, keys in ipairs({ sp.next, sp.extra }) do
+                for _, key in ipairs(keys) do
+                    local a = byKey[key]
+                    if a and a.root and key ~= "lowmana" and not DRU.REST_CUES[key] then
+                        if hide then
+                            if a.inSpot ~= false then a.labHid = true; a.inSpot = false; a.root:Hide() end
+                        elseif a.labHid then
+                            a.labHid = nil; a.inSpot = true
+                            if not DB.off[key] then a.root:Show() end
+                        end
+                    end
+                end
+            end
+        end
+        for i = 1, #listeners do pcall(listeners[i]) end
+    end
+    local function setMode(new)
+        if not DB or not MODES[new] then return false end
+        DB.labMode = new
+        DRU.labApply()
+        local window = DBagsAlertsState.settingsFrame
+        local b = window and window.controls and window.controls.labMode
+        if b then b:SetText("Next button: " .. MODES[new]) end
+        return true
+    end
+    DRU.labLabel = function() return "Next button: " .. MODES[mode()] end
+    DRU.labCycle = function() setMode(ORDER[mode()]) end
+    -- /bb next [bb | off | lab]. Returns false when Lab is not loaded (the caller shows help).
+    DRU.labSlash = function(rest)
+        if not partner() then return false end
+        if rest == "battle buddy" or rest == "buddy" or rest == "on" then rest = "bb" end
+        if rest ~= "" and not setMode(rest) then say("Use /bb next bb, off or lab.") return true end
+        say("%s.", DRU.labLabel())
+        return true
+    end
+
+    -- The small public table the partner addon talks to.
+    BattleBuddyHUD = {
+        -- "bb", "off" or "lab": the saved choice
+        GetMode = mode,
+        SetMode = setMode,
+        -- true while Battle Buddy's next + extra cues are hidden
+        IsHiding = function() return hiding end,
+        -- "next" or "extra" -> frame, icon size. Nothing when this layout has no such spot.
+        -- The frame sits exactly on the spot and moves and scales with the HUD.
+        GetSpot = function(name)
+            local f = spots[name]
+            if f and sizes[name] then return f, sizes[name] end
+        end,
+        -- Draw this HUD's icon frame (black line, colored edge, gold border) on a partner frame.
+        Dress = function(frame)
+            local t = trims[frame]
+            if not t then
+                t = { line = addBorder(frame, 0, 0, 0, 1, 1) }
+                t.edgeFrame = CreateFrame("Frame", nil, frame)
+                t.edgeFrame:SetPoint("TOPLEFT", 1, -1); t.edgeFrame:SetPoint("BOTTOMRIGHT", -1, 1)
+                t.edge = addBorder(t.edgeFrame, 0, 0, 0, 0, 2)
+                t.gold = goldFrame(frame, 4)
+                trims[frame] = t
+            end
+            local level = frame:GetFrameLevel()
+            t.edgeFrame:SetFrameLevel(level + 2); t.gold:SetFrameLevel(level + 2)
+            colorBorder(t.line, 0, 0, 0, 1); t.edgeFrame:Show()
+            colorBorder(t.edge, 0.45, 0.32, 0.66, DRU.lux and 1 or 0)
+            t.gold:SetShown(classic())
+        end,
+        Undress = function(frame)
+            local t = trims[frame]
+            if not t then return end
+            colorBorder(t.line, 0, 0, 0, 0); t.edgeFrame:Hide(); t.gold:Hide()
+        end,
+        -- fn() runs after every layout and every mode change
+        OnChange = function(fn) if type(fn) == "function" then listeners[#listeners + 1] = fn end end,
+        -- the partner says: my state changed (turned on or off, new spec)
+        Refresh = function() if DB then DRU.labApply() end end,
+    }
+end   -- next-button partner
+
 do   -- events block (own scope: Lua's 200 top-level locals limit)
 ---------------------------------------------------------------------------
 -- Events
@@ -5680,8 +6270,10 @@ local function rebuildSpells()
         for _, a in ipairs(ALERTS) do a.iconName = nil end
         layout()
     end
+    DRU.cdmSetup()
 end
 
+DRU.hpAge = 0
 main:SetScript("OnUpdate", function(_, dt)
     if not DB then return end
     if barsDirty.health then barsDirty.health = false; run(updateHealth) end
@@ -5697,6 +6289,10 @@ main:SetScript("OnUpdate", function(_, dt)
     end
     if tDirty.castP then tDirty.castP = false; run(function() refreshCast(castPlayer, "player", false) end) end
     if tDirty.castT then tDirty.castT = false; run(function() refreshCast(tf.cast, "target", true) end) end
+    -- the game can hold back the target's health event for a moment (the nameplate showed 75%
+    -- while this frame still said 81%): read it again ten times a second as well
+    DRU.hpAge = DRU.hpAge + dt
+    if DRU.hpAge >= 0.1 then DRU.hpAge = 0; if tf:IsShown() then run(updateTargetHealth) end end
     elapsed = elapsed + dt
     if elapsed < 0.1 then return end
     local now = GetTime()
@@ -5708,6 +6304,7 @@ main:SetScript("OnUpdate", function(_, dt)
         run(rebuildSpells)
     end
     if auraDirty and not InCombatLockdown() then auraDirty = false; readAll() end
+    if DRU.cdmDirty and not InCombatLockdown() then run(DRU.cdmSetup) end
     run(update)
 end)
 
@@ -5796,10 +6393,11 @@ ev:SetScript("OnEvent", function(self, event, ...)
         reg("PLAYER_EQUIPMENT_CHANGED")
         readSpeed()
         readAll()
+        DRU.cdmSetup()
         hideBlizzard()
         if DBagsAlertsState.cursorRefresh then DBagsAlertsState.cursorRefresh() end
         DRU.applyHelperSize()
-        say("%s loaded. /pa for settings.",
+        say("%s loaded. /bb for settings.",
             CLASS == "PALADIN" and (DB.tank and "Paladin (tank)" or "Paladin (damage)")
             or CLASS == "DRUID" and "Druid" or CLASS == "WARLOCK" and "Warlock" or CLASS == "PRIEST" and "Priest"
             or CLASS == "MAGE" and "Mage" or CLASS == "HUNTER" and "Hunter" or CLASS == "ROGUE" and "Rogue"
@@ -5853,8 +6451,8 @@ ev:SetScript("OnEvent", function(self, event, ...)
     elseif event == "PLAYER_SWING" then
         onSwing(...)
     elseif event == "UNIT_COMBAT" then
-        local unit, action = ...
-        if unit == "target" then onTargetCombat(action) else onUnitCombat(...) end
+        local unit, action, _, amount, school = ...
+        if unit == "target" then onTargetCombat(action, amount, school) else onUnitCombat(...) end
     elseif event == "UNIT_ATTACK_SPEED" or event == "UNIT_RANGEDDAMAGE" then
         onAttackSpeed()
     elseif event == "START_AUTOREPEAT_SPELL" or event == "STOP_AUTOREPEAT_SPELL" then
@@ -5877,9 +6475,949 @@ ev:SetScript("OnEvent", function(self, event, ...)
         if DRU.layoutPending then layout() end
         if DRU.applyHelperSize then DRU.applyHelperSize() end
         readAll()
+        DRU.cdmDirty = true           -- learned lengths may have changed the seconds we watch for
         if event == "PLAYER_REGEN_ENABLED" then readSpeed() end
     end
 end)
+
+---------------------------------------------------------------------------
+-- "ATTACK!" reminder: you are in a fight, an enemy is targeted and in reach, and your
+-- auto-attack is off. Display only: the game does not let an addon start attacking for you.
+-- Auto-attack on/off comes from the game's own events (PLAYER_ENTER_COMBAT / PLAYER_LEAVE_COMBAT).
+-- Anything the game hides in combat is never compared: it goes to a nested gate frame as an
+-- alpha, or the reminder stays quiet.
+-- (Built inside a function: the main file is at Lua's limit of 200 locals.)
+---------------------------------------------------------------------------
+DRU.attackBuild = function()
+    local A = { on = nil, casting = false, since = nil, lit = false, soundAt = 0, placing = false }
+    DBagsAlertsState.attack = A
+    DRU.attack = A
+    local ATTACK = 6603                     -- the Attack "spell"
+    local MELEE = { WARRIOR = true, ROGUE = true, PALADIN = true, SHAMAN = true, DRUID = true }
+
+    -- `f` holds the place, size and opacity you picked; the gates hide it for hidden answers;
+    -- `body` does the pulsing so the pulse never overrides your opacity.
+    local f = CreateFrame("Frame", "DBagsAlertsAttackAlert", UIParent)
+    f:SetSize(84, 84); f:SetFrameStrata("HIGH"); f:Hide()
+    f:SetMovable(true); f:SetClampedToScreen(true); f:RegisterForDrag("LeftButton"); f:EnableMouse(false)
+    A.frame = f
+    f.gates = {}
+    local parent = f
+    for i = 1, 4 do
+        local g = CreateFrame("Frame", nil, parent); g:SetAllPoints()
+        f.gates[i] = g; parent = g
+    end
+    local body = CreateFrame("Frame", nil, parent); body:SetAllPoints()
+    f.body = body
+    f.icon = body:CreateTexture(nil, "ARTWORK"); f.icon:SetAllPoints(); f.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    addBorder(body, 0, 0, 0, 1, 2)
+    f.glow = body:CreateTexture(nil, "OVERLAY"); f.glow:SetPoint("CENTER"); f.glow:SetSize(84 / 0.64, 84 / 0.64)
+    f.glow:SetTexture(MEDIA .. "ProcGlow.tga"); f.glow:SetBlendMode("ADD"); f.glow:SetVertexColor(1, 0.25, 0.2)
+    f.word = body:CreateFontString(nil, "OVERLAY"); styleText(f.word, 30, 1, 0.82, 0)
+    f.word:SetPoint("TOP", f, "BOTTOM", 0, -6)
+    f.pulse = body:CreateAnimationGroup(); f.pulse:SetLooping("BOUNCE")
+    do
+        local a = f.pulse:CreateAnimation("Alpha"); a:SetFromAlpha(1); a:SetToAlpha(0.55); a:SetDuration(0.45)
+    end
+
+    local function pick(value, lo, hi, default)
+        return math.max(lo, math.min(hi, tonumber(value) or default))
+    end
+    local function word()
+        local other = DBagsAlertsLocale
+        return other and other.T("ATTACK!") or "ATTACK!"
+    end
+    local function setIcon()
+        local ok, tex = pcall(C_Spell.GetSpellTexture, ATTACK)
+        if not ok or tex == nil or secret(tex) then tex = "Interface\\Icons\\INV_Sword_04" end
+        f.icon:SetTexture(tex)
+    end
+    function A.apply()
+        if not DB then return end
+        local scale = (tonumber(DB.scale) or 1) * pick(DB.attackBigSize, 0.5, 3, 1)
+        f:SetScale(scale)
+        f:ClearAllPoints()
+        f:SetPoint("CENTER", UIParent, "CENTER", pick(DB.attackBigX, -1000, 1000, 0) / scale, pick(DB.attackBigY, -600, 600, 250) / scale)
+        f:SetAlpha(pick(DB.attackBigAlpha, 0.2, 1, 1))
+    end
+    local function hide()
+        A.since = nil
+        if A.lit then A.lit = false; f.pulse:Stop(); f:Hide() end
+    end
+    -- Settings preview: shows it so you can see your changes and drag it.
+    function A.isPlacing() return A.placing end
+    function A.place(on)
+        on = on and true or false
+        if on == A.placing then if on then A.apply() end return end
+        A.placing = on
+        A.lit = false; A.since = nil
+        f:EnableMouse(on)
+        if on then
+            A.apply(); setIcon()
+            for i = 1, 4 do f.gates[i]:SetAlpha(1) end
+            f.word:SetText("DRAG ME")
+            f:Show(); f.pulse:Play()
+        else
+            f.pulse:Stop(); f:Hide()
+        end
+    end
+    f:SetScript("OnDragStart", function(self) if A.placing then self:StartMoving() end end)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        if self.SetUserPlaced then self:SetUserPlaced(false) end   -- we save the place ourselves
+        local x, y = self:GetCenter()
+        local midX, midY = UIParent:GetCenter()
+        local mine, screen = self:GetEffectiveScale(), UIParent:GetEffectiveScale()
+        if x and y and midX and midY and mine and screen and screen > 0 then
+            DB.attackBigX = math.floor(x * mine / screen - midX + 0.5)
+            DB.attackBigY = math.floor(y * mine / screen - midY + 0.5)
+        end
+        A.apply()
+        if A.moved then A.moved() end
+    end)
+
+    -- true = attacking, false = not attacking, nil = the game will not say (stay quiet)
+    local function attacking()
+        if A.on == true then return true end
+        local ok, cur = pcall(IsCurrentSpell, ATTACK)
+        local known = ok and cur ~= nil and not secret(cur)
+        if known and cur == true then return true end
+        if A.on == false then return false end
+        if known and cur == false then return false end
+        return nil
+    end
+    A.attacking = attacking
+    local function casting()
+        local ok1, cast = pcall(UnitCastingInfo, "player")
+        local ok2, channel = pcall(UnitChannelInfo, "player")
+        if ok1 and ok2 and not secret(cast) and not secret(channel) then return cast ~= nil or channel ~= nil end
+        return A.casting           -- hidden: go by the cast events we saw
+    end
+    local function meleeMinded()
+        if not MELEE[CLASS] then return false end
+        if CLASS == "DRUID" then return ctx.form == "cat" or ctx.form == "bear" end
+        if CLASS == "SHAMAN" then      -- Elemental casts from range
+            return not ((DRU.passive["Elemental Focus"] or spell["Elemental Mastery"]) and not spell["Stormstrike"])
+        end
+        return true
+    end
+    local function yes(v) return v ~= nil and not secret(v) and v ~= false end   -- a plain "yes"
+
+    local st = { ok = true, n = 0 }
+    local function check()
+        st.ok, st.n = true, 0
+        st[1], st[2], st[3], st[4] = nil, nil, nil, nil
+        if not DB or DB.attackNag == false or not meleeMinded() then return false end
+        if not InCombatLockdown() then return false end
+        if plain(UnitExists("target"), false) ~= true then return false end
+        if attacking() ~= false then return false end
+        if casting() then return false end
+        if IsMounted and yes(IsMounted()) then return false end
+        if UnitIsDeadOrGhost and yes(UnitIsDeadOrGhost("player")) then return false end
+        if IsStealthed and yes(IsStealthed()) then return false end
+        if HasFullControl then               -- stunned, feared, charmed: nothing you can do
+            local ok, free = pcall(HasFullControl)
+            if ok and not secret(free) and free == false then return false end
+        end
+        -- enemy and alive: plain answers are checked, hidden ones go to the gate frames
+        need(st, UnitCanAttack("player", "target"))
+        need(st, UnitIsDead("target"), true)
+        return st.ok
+    end
+
+    local function update()
+        if not DB then return end
+        local ok = check()
+        if A.placing then
+            if not ok then return end
+            A.place(false)                   -- a real lapse takes over from the settings preview
+        end
+        if not ok then hide() return end
+        local now = GetTime()             -- no wait: shows the moment you fight without attacking
+        for i = 1, 4 do
+            if st[i] then safeAlpha(f.gates[i], st[i]) else f.gates[i]:SetAlpha(1) end
+        end
+        if A.lit then return end
+        A.lit = true
+        A.apply(); setIcon()
+        f.word:SetText(word())
+        f:Show(); f.pulse:Play()
+        -- one sound per lapse, only when nothing about it is hidden (same rule as danger alerts)
+        if st.n == 0 and (DB.sound or DB.voice) and now > A.soundAt then
+            A.soundAt = now + 3
+            local spoken = DB.voice and DRU.speak and DRU.speak("Attack")
+            if DB.sound and not spoken and PlaySound and SOUNDKIT and SOUNDKIT.RAID_WARNING then
+                PlaySound(SOUNDKIT.RAID_WARNING, "Master")
+            end
+        end
+    end
+    A.update = update
+
+    local watch = CreateFrame("Frame")
+    for _, e in ipairs({ "PLAYER_ENTER_COMBAT", "PLAYER_LEAVE_COMBAT", "PLAYER_ENTERING_WORLD",
+                         "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "PLAYER_TARGET_CHANGED" }) do
+        pcall(watch.RegisterEvent, watch, e)
+    end
+    for _, e in ipairs({ "UNIT_SPELLCAST_START", "UNIT_SPELLCAST_STOP", "UNIT_SPELLCAST_FAILED",
+                         "UNIT_SPELLCAST_INTERRUPTED", "UNIT_SPELLCAST_CHANNEL_START", "UNIT_SPELLCAST_CHANNEL_STOP" }) do
+        pcall(watch.RegisterUnitEvent, watch, e, "player")
+    end
+    pcall(watch.RegisterUnitEvent, watch, "UNIT_HEALTH", "target")
+    watch:SetScript("OnEvent", function(_, event, unit)
+        if event == "PLAYER_ENTER_COMBAT" then A.on = true
+        elseif event == "PLAYER_LEAVE_COMBAT" then A.on = false
+        elseif event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_REGEN_ENABLED" then
+            -- no word from the game yet and no fight going on: you are not attacking
+            if A.on == nil and not InCombatLockdown() then A.on = false end
+        elseif event == "UNIT_SPELLCAST_START" or event == "UNIT_SPELLCAST_CHANNEL_START" then
+            if plain(unit, nil) == "player" then A.casting = true end
+        elseif event == "UNIT_SPELLCAST_STOP" or event == "UNIT_SPELLCAST_FAILED" or event == "UNIT_SPELLCAST_INTERRUPTED"
+            or event == "UNIT_SPELLCAST_CHANNEL_STOP" then
+            if plain(unit, nil) == "player" then A.casting = false end
+        end
+        if DB and not pcall(update) then hide() end
+    end)
+    local wait = 0
+    watch:SetScript("OnUpdate", function(_, dt)
+        wait = wait + dt
+        if wait < 0.1 then return end
+        wait = 0
+        if DB and not pcall(update) then hide() end
+    end)
+end
+DRU.attackBuild(); DRU.attackBuild = nil
+
+---------------------------------------------------------------------------
+-- Totem bar (Shaman). Four big icons in Earth, Fire, Water, Air order for the totems that are
+-- down, each with the time left under it. It sits under the HUD. The point: see at a glance when
+-- you walked away from a buff totem. Green edge = its buff is on you. Red, grey and "FAR" = you
+-- are out of its range. A totem with no buff (Searing, Magma, Tremor ...) never says FAR.
+--
+-- In a fight the game hides totems, buffs, spell names and icons from add-ons. So:
+--   * WHICH totem and its TIME come from your own cast. The cast's spell id stays plain, and the
+--     id -> totem table and the icons are made out of combat (never by spell name in a fight).
+--   * A hidden totem we did not see you cast gets the game's own icon and time, handed straight
+--     to the icon (never read). No icon from the game = no slot. Never a "?".
+--   * "Far", best answer first: the Cooldown Manager (if the buff is in Tracked Buffs); how far
+--     you are from the spot where you dropped it; else the icon stays plain, never a guess.
+--     Buffs themselves are only read out of combat.
+-- DISPLAY ONLY: it never casts or drops a totem. Facts and ids: TOTEM-RESEARCH.md.
+-- (Built inside a function: the main file is at Lua's limit of 200 locals.)
+---------------------------------------------------------------------------
+DRU.totemBuild = function()
+    local T = { slots = {}, placing = false, warn = false, soundAt = 0, nextWarn = 0,
+                ids = {}, icons = {}, len = {}, unknown = {}, stale = true, learnAt = 0 }
+    DBagsAlertsState.totems = T
+    DRU.totems = T
+    local ORDER = { 2, 1, 3, 4 }            -- game slots are 1 Fire, 2 Earth, 3 Water, 4 Air
+    local ELEMENT = { [1] = "FIRE", [2] = "EARTH", [3] = "WATER", [4] = "AIR" }
+    -- one fixed icon per element: the Settings preview, and a totem whose own icon is not known
+    local ELEMENT_ICON = { [1] = "Interface\\Icons\\Spell_Fire_SearingTotem",
+                           [2] = "Interface\\Icons\\Spell_Nature_StrengthOfEarthTotem02",
+                           [3] = "Interface\\Icons\\Spell_Nature_ManaRegenTotem",
+                           [4] = "Interface\\Icons\\Spell_Nature_Windfury" }
+    local RANGE = 30                        -- yards: every buff totem in Forever (Wowhead tooltips)
+    local FAR_WAIT, WARN_SHOWN, WARN_GAP = 1.5, 5, 10
+    local SIZE, GAP = 46, 6                 -- as big as the HUD's top row icons
+    -- slot = element, id = rank 1 cast (for the name in other languages), cast = the cast per rank,
+    -- buff = the aura's name, ids = the aura on you per rank, len = seconds when not the usual 5 min.
+    local INFO = {
+        ["Strength of Earth Totem"] = { slot = 2, id = 8075, cast = { 8075, 8160, 8161, 10442, 25361 },
+                                        buff = "Strength of Earth", ids = { 8076, 8162, 8163, 10441, 25362 } },
+        ["Stoneskin Totem"] = { slot = 2, id = 8071, cast = { 8071, 8154, 8155, 10406, 10407, 10408 },
+                                buff = "Stoneskin", ids = { 8072, 8156, 8157, 10403, 10404, 10405 } },
+        ["Tremor Totem"] = { slot = 2, id = 8143, cast = { 8143 } },
+        ["Stoneclaw Totem"] = { slot = 2, id = 5730, cast = { 5730, 6390, 6391, 6392, 10427, 10428 }, len = 15 },
+        ["Earthbind Totem"] = { slot = 2, id = 2484, cast = { 2484 }, len = 45 },
+        ["Decoy Totem"] = { slot = 2, id = 425874, cast = { 425874 }, len = 10 },
+        ["Searing Totem"] = { slot = 1, id = 3599, cast = { 3599, 6363, 6364, 6365, 10437, 10438 }, len = 30 },
+        ["Magma Totem"] = { slot = 1, id = 8190, cast = { 8190, 10585, 10586, 10587 }, len = 20 },
+        ["Flametongue Totem"] = { slot = 1, id = 8227, cast = { 8227, 8249, 10526, 16387 },
+                                  buff = "Flametongue Totem", ids = { 8230, 8250, 10521 } },
+        ["Frost Resistance Totem"] = { slot = 1, id = 8181, cast = { 8181, 10478, 10479 },
+                                       buff = "Frost Resistance", ids = { 8182, 10476, 10477 } },
+        ["Mana Spring Totem"] = { slot = 3, id = 5675, cast = { 5675, 10495, 10496, 10497 },
+                                  buff = "Mana Spring", ids = { 5677, 10491, 10493, 10494 } },
+        ["Healing Stream Totem"] = { slot = 3, id = 5394, cast = { 5394, 6375, 6377, 10462, 10463 },
+                                     buff = "Healing Stream", ids = { 5672, 6371, 6372, 10460, 10461 } },
+        ["Mana Tide Totem"] = { slot = 3, id = 16190, cast = { 16190, 17354, 17359, 1325256 },
+                                buff = "Mana Tide", ids = { 16191, 17355, 17360, 1325257 }, len = 12 },
+        ["Fire Resistance Totem"] = { slot = 3, id = 8184, cast = { 8184, 10537, 10538 },
+                                      buff = "Fire Resistance", ids = { 8185, 10534, 10535 } },
+        ["Poison Cleansing Totem"] = { slot = 3, id = 8166, cast = { 8166 } },
+        ["Disease Cleansing Totem"] = { slot = 3, id = 8170, cast = { 8170 } },
+        -- Forever: Windfury Totem is a buff on you (an area aura), so it works with Windfury Weapon.
+        -- weapon = the old Classic way (a short weapon enchant), kept as a second look only.
+        ["Windfury Totem"] = { slot = 4, id = 8512, cast = { 8512, 10613, 10614 },
+                               buff = "Windfury Totem", ids = { 8515, 10609, 10612 },
+                               weapon = { [1783] = true, [563] = true, [564] = true } },
+        ["Grace of Air Totem"] = { slot = 4, id = 8835, cast = { 8835, 10627, 25359 },
+                                   buff = "Grace of Air", ids = { 8836, 10626, 25360 } },
+        ["Grounding Totem"] = { slot = 4, id = 8177, cast = { 8177 }, buff = "Grounding Totem",
+                                also = "Grounding Totem Effect", ids = { 8178 }, len = 45 },
+        ["Windwall Totem"] = { slot = 4, id = 15107, cast = { 15107, 15111, 15112 },
+                               buff = "Windwall", ids = { 15108, 15109, 15110 } },
+        ["Nature Resistance Totem"] = { slot = 4, id = 10595, cast = { 10595, 10600, 10601 },
+                                        buff = "Nature Resistance", ids = { 10596, 10598, 10599 } },
+        ["Tranquil Air Totem"] = { slot = 4, buff = "Tranquil Air", ids = { 25909 } },
+        ["Sentry Totem"] = { slot = 4, id = 6495, cast = { 6495 } },
+    }
+    T.INFO = INFO
+    local RECALL, CALL = "Totemic Recall", "Totemic Call"
+
+    local function tr(s)
+        local other = DBagsAlertsLocale
+        return other and other.T(s) or s
+    end
+    local function pick(value, lo, hi, default)
+        return math.max(lo, math.min(hi, tonumber(value) or default))
+    end
+    -- Debug recording (/bb debug): one short line per totem event, newest 60, so the saved file
+    -- shows what the game let us read. Only plain words and numbers go in.
+    local function debugOn()
+        local c = DB and DB.debugLog
+        return type(c) == "table" and c.enabled == true
+    end
+    local function log(fmt, ...)
+        if not debugOn() then return end
+        local c = DB.debugLog
+        c.events = c.events or {}
+        while #c.events >= 60 do table.remove(c.events, 1) end
+        c.events[#c.events + 1] = string.format("%.1f totem " .. fmt, GetTime(), ...)
+    end
+    local function spellName(id)
+        if not (id and C_Spell and C_Spell.GetSpellName) then return nil end
+        local ok, name = pcall(C_Spell.GetSpellName, id)
+        if ok and type(name) == "string" and not secret(name) and name ~= "" then return name end
+        return nil
+    end
+    -- the game's own names (other languages): totem name -> our key. Filled out of combat.
+    local alias = { by = {} }
+    -- "Strength of Earth Totem II" (the game adds the rank) -> "Strength of Earth Totem", its row
+    local function lookup(name)
+        if type(name) ~= "string" or secret(name) or name == "" then return nil end
+        if INFO[name] then return name, INFO[name] end
+        local by = alias.by
+        if by[name] then return by[name], INFO[by[name]] end
+        for key, info in pairs(INFO) do
+            if name:find(key, 1, true) == 1 then return key, info end
+        end
+        for other, key in pairs(by) do
+            if name:find(other, 1, true) == 1 then return key, INFO[key] end
+        end
+        return nil
+    end
+    -- a readable spell name -> totem key, or RECALL / CALL
+    local function keyOf(name)
+        if type(name) ~= "string" or secret(name) then return nil end
+        if name == RECALL or name == alias.recall then return RECALL end
+        if name == CALL or name == alias.call then return CALL end
+        return (lookup(name))
+    end
+    -- The cast ids we know from the research table. Plain numbers, so they work from the first
+    -- moment, even after a /reload in the middle of a fight.
+    T.fixed = { [36936] = RECALL, [437009] = CALL }
+    for key, info in pairs(INFO) do
+        for _, id in ipairs(info.cast or {}) do T.fixed[id] = key end
+    end
+    for id, key in pairs(T.fixed) do T.ids[id] = key end
+    -- Out of combat only: spell id -> totem (every rank), each totem's icon and length, the names
+    -- in your language, and the totem buffs handed to the Cooldown Manager reader. In a fight the
+    -- game hides spell names and icons, so none of this can be asked for then.
+    local function learn(now)
+        if InCombatLockdown() or not DB then return end
+        T.stale, T.learnAt = false, now + 1
+        local ids, by, known = {}, {}, {}
+        local function add(id, key)
+            if type(id) == "number" and not secret(id) and key then ids[id] = key end
+        end
+        alias.recall, alias.call = spellName(36936), spellName(437009)
+        for key, info in pairs(INFO) do
+            local name = spellName(info.id)
+            if name and not INFO[name] then by[name] = key end
+            info.own = info.ids and spellName(info.ids[1]) or info.own
+        end
+        alias.by = by
+        for id, key in pairs(DB.totemIds or {}) do                 -- ids seen in earlier casts
+            if INFO[key] or key == RECALL or key == CALL then add(id, key) end
+        end
+        for id, key in pairs(T.fixed) do ids[id] = key end
+        -- your spellbook: every totem and rank it lists
+        pcall(function()
+            local B = C_SpellBook
+            if not (B and B.GetNumSpellBookSkillLines) then return end
+            local bank = Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player or 0
+            for line = 1, B.GetNumSpellBookSkillLines() do
+                local l = B.GetSpellBookSkillLineInfo(line)
+                if l then
+                    for i = l.itemIndexOffset + 1, l.itemIndexOffset + l.numSpellBookItems do
+                        local item = B.GetSpellBookItemInfo(i, bank)
+                        local key = item and not item.isPassive and keyOf(item.name)
+                        if key then
+                            add(item.spellID, key)
+                            if INFO[key] then known[key] = plain(item.spellID, nil) end
+                        end
+                    end
+                end
+            end
+        end)
+        for name, id in pairs(spell) do
+            local key = keyOf(name)
+            if key then
+                add(id, key)
+                if INFO[key] then known[key] = id end
+            end
+        end
+        T.ids, T.known = ids, known
+        for key, info in pairs(INFO) do
+            local id = known[key] or info.id
+            if id and C_Spell and C_Spell.GetSpellTexture then
+                local ok, tex = pcall(C_Spell.GetSpellTexture, id)
+                if ok and tex ~= nil and not secret(tex) then T.icons[key] = tex end
+            end
+            -- "Lasts 5 min." / "for 30 sec" in the spell's own text (rank and talents counted)
+            if known[key] and C_Spell and C_Spell.GetSpellDescription then
+                local ok, d = pcall(C_Spell.GetSpellDescription, known[key])
+                if ok and type(d) == "string" and not secret(d) then
+                    local n, unit = d:match("[Ll]asts (%d+) (%a+)")
+                    if not n then n, unit = d:match("for (%d+) (%a+)") end
+                    n = tonumber(n)
+                    if n and unit and unit:find("^min") then n = n * 60 elseif not (unit and unit:find("^sec")) then n = nil end
+                    if n and n >= 5 and n <= 900 then T.len[key] = n end
+                end
+            end
+            -- the totem's buff, for the Cooldown Manager reader (the list is rebuilt at the next quiet moment)
+            if info.buff and known[key] then
+                local id2 = "player:" .. info.buff
+                if not (DRU.cdmExtra[id2] and DRU.cdmExtra[id2].ids) then
+                    local x = { key = info.buff, unit = "player", names = { info.buff }, ids = {} }
+                    for _, n in pairs({ key, info.also, info.own }) do
+                        if n ~= info.buff then x.names[#x.names + 1] = n end
+                    end
+                    x.ids[1] = known[key]
+                    for _, n in ipairs(info.ids) do x.ids[#x.ids + 1] = n end
+                    for _, n in ipairs(info.cast or {}) do x.ids[#x.ids + 1] = n end
+                    DRU.cdmExtra[id2] = x
+                    DRU.cdmDirty = true
+                end
+            end
+        end
+    end
+
+    -- where you stand, in yards (the open world only: the game gives nothing inside dungeons)
+    local function where()
+        if not UnitPosition then return nil end
+        local ok, y, x, _, map = pcall(UnitPosition, "player")
+        if not ok or secret(x) or secret(y) or type(x) ~= "number" or type(y) ~= "number" then return nil end
+        return { x = x, y = y, map = plain(map, nil) }
+    end
+    local function yards(pos)
+        if not pos then return nil end
+        local me = where()
+        if not me or me.map ~= pos.map then return nil end
+        local dx, dy = me.x - pos.x, me.y - pos.y
+        return math.sqrt(dx * dx + dy * dy)
+    end
+
+    -- the totem's buff on you, read from the game: true, false, or nil when it cannot be read.
+    -- OUT OF COMBAT ONLY: in a fight the game hides buffs, and asking for them there is an error.
+    local function buffOn(info)
+        local U = C_UnitAuras
+        if not U or DRU.auraLock() then return nil end
+        local unsure, asked = false, false
+        if U.GetPlayerAuraBySpellID then
+            for _, id in ipairs(info.ids) do
+                asked = true
+                local ok, data = pcall(U.GetPlayerAuraBySpellID, id)
+                if not ok or secret(data) or sectable(data) then unsure = true
+                elseif data ~= nil then return true end
+            end
+        end
+        if U.GetAuraDataBySpellName then
+            for _, name in pairs({ info.buff, info.also, info.own }) do
+                asked = true
+                local ok, data = pcall(U.GetAuraDataBySpellName, "player", name, "HELPFUL")
+                if not ok or secret(data) or sectable(data) then unsure = true
+                elseif data ~= nil then return true end
+            end
+        end
+        if unsure or not asked then return nil end
+        return false
+    end
+    -- true = on you, false = far, nil = no buff to check or the game will not say.
+    -- The second value names the answer's source (for /bb totems check and the debug log).
+    local function reach(s, now)
+        local info = s.info
+        if not (info and info.buff) then return nil, "no buff" end
+        local fresh = now - (s.start or now) <= 2       -- the buff needs a moment to land
+        if info.weapon and GetWeaponEnchantInfo then
+            local ok, has, _, _, id = pcall(GetWeaponEnchantInfo)
+            if ok and plain(has, false) == true and not secret(id) and id ~= nil and info.weapon[id] then
+                DB.totemSeen = DB.totemSeen or {}
+                DB.totemSeen[info.buff] = true
+                return true, "weapon"
+            end
+        end
+        if DRU.auraLock() then
+            -- a fight: the Cooldown Manager is the only way to see a buff (plain yes / no / no answer)
+            local up = DRU.cdmUp(info.buff, "player", true)
+            if up == true then return true, "Cooldown Manager" end
+            if up == false and not fresh then return false, "Cooldown Manager" end
+        else
+            local on = buffOn(info)
+            if on == true then
+                DB.totemSeen = DB.totemSeen or {}
+                DB.totemSeen[info.buff] = true
+                return true, "buff"
+            end
+            -- "buff missing" only counts for a buff this game has shown on you before
+            if on == false and DB.totemSeen and DB.totemSeen[info.buff] and not fresh then return false, "buff" end
+        end
+        local d = yards(s.pos)
+        if not d then return nil, "can't tell" end
+        return d <= (s.far and RANGE or RANGE + 1.5), "distance"
+    end
+
+    -- the bar -----------------------------------------------------------------------------
+    local f = CreateFrame("Frame", "DBagsAlertsTotemBar", UIParent)
+    f:SetSize(SIZE * 4 + GAP * 3, SIZE + 24); f:SetFrameStrata("MEDIUM"); f:Hide()
+    f:SetMovable(true); f:SetClampedToScreen(true); f:RegisterForDrag("LeftButton"); f:EnableMouse(false)
+    T.frame = f
+    f.buttons = {}
+    for i = 1, 4 do
+        local b = CreateFrame("Frame", nil, f)
+        b:SetSize(SIZE, SIZE); b:SetPoint("TOPLEFT", (i - 1) * (SIZE + GAP), 0); b:Hide()
+        b.gate = CreateFrame("Frame", nil, b); b.gate:SetAllPoints()      -- hidden "is it still up" answers
+        b.icon = b.gate:CreateTexture(nil, "ARTWORK"); b.icon:SetAllPoints(); b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        b.red = b.gate:CreateTexture(nil, "ARTWORK", nil, 2); b.red:SetAllPoints(); b.red:SetColorTexture(0.75, 0, 0, 0.45); b.red:Hide()
+        b.edge = addBorder(b.gate, 0, 0, 0, 1, 2)
+        -- the game's own sweep, for a hidden totem's time (it takes hidden values as they are)
+        b.cd = CreateFrame("Cooldown", nil, b.gate, "CooldownFrameTemplate")
+        b.cd:SetAllPoints(); b.cd:Hide()
+        pcall(b.cd.SetDrawEdge, b.cd, false); pcall(b.cd.SetDrawBling, b.cd, false)
+        pcall(b.cd.SetSwipeColor, b.cd, 0, 0, 0, 0.6)
+        b.top = CreateFrame("Frame", nil, b.gate); b.top:SetAllPoints()   -- words sit over the sweep
+        b.far = b.top:CreateFontString(nil, "OVERLAY"); styleText(b.far, 18, 1, 0.15, 0.1)
+        b.far:SetPoint("CENTER", 0, 0); b.far:Hide()
+        b.time = b.top:CreateFontString(nil, "OVERLAY"); styleText(b.time, 18, 1, 1, 1)
+        b.time:SetPoint("TOP", b, "BOTTOM", 0, -3)
+        f.buttons[i] = b
+    end
+    -- the loud one: a big word over the bar, on its own frame so the pulse leaves the icons alone
+    local w = CreateFrame("Frame", nil, f)
+    w:SetSize(SIZE * 4 + GAP * 3, 30); w:SetPoint("BOTTOM", f, "TOP", 0, 8); w:Hide()
+    w.word = w:CreateFontString(nil, "OVERLAY"); styleText(w.word, 28, 1, 0.15, 0.1); w.word:SetPoint("CENTER")
+    w.pulse = w:CreateAnimationGroup(); w.pulse:SetLooping("BOUNCE")
+    do
+        local a = w.pulse:CreateAnimation("Alpha"); a:SetFromAlpha(1); a:SetToAlpha(0.45); a:SetDuration(0.45)
+    end
+    f.warn = w
+
+    -- Where the bar goes by default: right under the HUD's bars (and under the EAT / DRINK row
+    -- when one is up), in the middle. Returned from the HUD's top left corner, in HUD units.
+    local function home()
+        local hud = DBagsAlertsState.main
+        local rows = 0
+        for _, r in ipairs(DRU.restRows or {}) do
+            if r.IsShown and r:IsShown() then rows = rows + 1 end
+        end
+        if DRU.lux and DRU.restY then
+            local ps = DRU.restPS or 1
+            return (DRU.restPad or 0) + (DRU.restW or 240) / 2, DRU.restY + rows * 30 * ps + 2
+        end
+        local wide = hud and tonumber((hud:GetWidth())) or 252
+        local tall = hud and tonumber((hud:GetHeight())) or 0
+        return wide / 2, tall + 4 + rows * 30
+    end
+    function T.apply()
+        if not DB then return end
+        if DB.totemBarAt ~= 2 then         -- the first version sat left of the character: back under the HUD
+            DB.totemBarAt, DB.totemBarX, DB.totemBarY = 2, 0, 0
+        end
+        local hud = DBagsAlertsState.main
+        local all = tonumber(DB.scale) or 1
+        local scale = all * pick(DB.totemBarSize, 0.5, 3, 1)
+        local x, y = pick(DB.totemBarX, -1000, 1000, 0), pick(DB.totemBarY, -600, 600, 0)
+        local ax, ay = home()
+        T.ax, T.ay, T.all = ax, ay, all
+        f:SetScale(scale)
+        f:ClearAllPoints()
+        if hud then
+            f:SetPoint("TOP", hud, "TOPLEFT", (ax * all + x) / scale, (-ay * all + y) / scale)
+        else
+            f:SetPoint("CENTER", UIParent, "CENTER", x / scale, (y - 260) / scale)
+        end
+        f:SetAlpha(pick(DB.totemBarAlpha, 0.2, 1, 1))
+    end
+    f:SetScript("OnDragStart", function(self) if T.placing or (DB and DB.locked == false) then self:StartMoving() end end)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        if self.SetUserPlaced then self:SetUserPlaced(false) end   -- we save the place ourselves
+        local hud = DBagsAlertsState.main
+        local x, top = self:GetCenter(), self:GetTop()
+        local left, hudTop = hud and hud:GetLeft(), hud and hud:GetTop()
+        local mine, screen, theirs = self:GetEffectiveScale(), UIParent:GetEffectiveScale(), hud and hud:GetEffectiveScale()
+        if x and top and left and hudTop and mine and theirs and screen and screen > 0 then
+            local ax, ay = home()
+            local all = tonumber(DB.scale) or 1
+            -- saved as the distance from the home spot, in screen pixels
+            DB.totemBarX = math.floor(x * mine / screen - left * theirs / screen - ax * all + 0.5)
+            DB.totemBarY = math.floor(top * mine / screen - hudTop * theirs / screen + ay * all + 0.5)
+        end
+        T.apply()
+        if T.moved then T.moved() end
+    end)
+
+    local function clock(left)
+        if left >= 60 then return string.format("%d:%02d", math.floor(left / 60), math.floor(left % 60)) end
+        return string.format("%d", math.max(0, math.ceil(left)))
+    end
+    local function paint(b, state)
+        if b.state == state then return end
+        b.state = state
+        local far = state == "far"
+        b.icon:SetDesaturated(far)
+        b.red:SetShown(far); b.far:SetShown(far)
+        if far then b.far:SetText(tr("FAR")); colorBorder(b.edge, 1, 0.1, 0.1, 1)
+        elseif state == "on" then colorBorder(b.edge, 0.1, 0.9, 0.2, 1)
+        else colorBorder(b.edge, 0, 0, 0, 1) end
+    end
+    local function quiet()
+        T.farSince = nil
+        if T.warn then T.warn = false; w.pulse:Stop(); w:Hide() end
+    end
+    -- Put an icon on a slot. A hidden icon is handed to the game as it is (never looked at).
+    -- fallback = the element's icon when there is none; without it, false = nothing to show.
+    local function setIcon(b, tex, fallback)
+        if tex ~= nil and secret(tex) then
+            b.shownIcon = nil
+            if pcall(b.icon.SetTexture, b.icon, tex) then return true end
+            tex = nil
+        end
+        tex = tex or fallback
+        if not tex then return false end
+        if b.shownIcon ~= tex then b.shownIcon = tex; b.icon:SetTexture(tex) end
+        return true
+    end
+    -- A hidden totem's time: the game's own seconds as a number under the icon and a sweep on it.
+    local function hiddenTime(b, slot, s)
+        local text = false
+        if GetTotemTimeLeft then
+            local ok, left = pcall(GetTotemTimeLeft, slot)
+            if ok and left ~= nil then
+                if secret(left) then text = pcall(b.time.SetFormattedText, b.time, "%d", left)
+                elseif type(left) == "number" then b.time:SetText(clock(left)); text = true end
+            end
+        end
+        b.time._t = nil
+        if not text then b.time:SetText("") end
+        local sweep = s.cdStart ~= nil and s.cdDur ~= nil and pcall(b.cd.SetCooldown, b.cd, s.cdStart, s.cdDur)
+        if sweep then
+            if b.cd.SetHideCountdownNumbers then pcall(b.cd.SetHideCountdownNumbers, b.cd, text) end
+            b.cd:Show()
+        else
+            b.cd:Hide()
+        end
+        return text or sweep
+    end
+
+    -- One slot from the game. Plain answers are used as they are. Hidden ones (in a fight) keep
+    -- what your own cast told us, and the hidden "still up" answer goes to the icon's gate.
+    -- Returns how the game answered: "plain", "hidden", "error" or "none".
+    local gateState = { ok = true, n = 0 }
+    local function read(slot, now)
+        local s = T.slots[slot]
+        if s and s.gone and now >= s.gone then s = nil; T.slots[slot] = nil end
+        if not GetTotemInfo then return "none" end
+        local ok, have, name, start, dur, icon = pcall(GetTotemInfo, slot)
+        if not ok then
+            if s then s.gate = nil end
+            return "error"
+        end
+        if secret(have) or secret(name) or secret(start) or secret(dur) then
+            if not secret(have) and not have then               -- a plain "nothing here"
+                if not (s and s.cast and now - s.start < 1) then T.slots[slot] = nil end
+                return "hidden"
+            end
+            if not s then s = { key = "hidden", mystery = true, start = now, dur = 0 }; T.slots[slot] = s end
+            s.gate = have
+            if s.mystery then s.icon, s.cdStart, s.cdDur = icon, start, dur end
+            return "hidden"
+        end
+        if s then s.gate = nil end
+        if not have or name == nil or name == "" then
+            if not (s and s.cast and now - s.start < 1) then T.slots[slot] = nil end   -- a fresh cast: the game is a beat behind
+            return "plain"
+        end
+        start = type(start) == "number" and start > 0 and start or now
+        dur = type(dur) == "number" and dur or 0
+        local key, info = lookup(name)
+        key = key or name
+        if not (s and s.key == key and math.abs(s.start - start) < 1.5) then
+            s = { key = key, pos = (now - start < 1.5) and where() or nil }
+            T.slots[slot] = s
+        end
+        s.name, s.info, s.start, s.dur, s.cast, s.mystery = name, info, start, dur, nil, nil
+        if icon ~= nil and not secret(icon) then
+            s.icon = icon
+            if INFO[key] then T.icons[key] = icon end
+        end
+        s.gone = dur > 0 and start + dur or nil
+        if dur > 0 and INFO[key] then DB.totemLen = DB.totemLen or {}; DB.totemLen[key] = dur end
+        return "plain"
+    end
+    -- Your own casts. The spell id stays plain in a fight; its name and icon do not, so the totem
+    -- is found by id in the table made out of combat (by name only when the name can be read).
+    local function cast(id)
+        local now = GetTime()
+        if T.stale and now >= T.learnAt then learn(now) end
+        if secret(id) or type(id) ~= "number" then log("cast: spell id hidden") return end
+        local name = spellName(id)
+        local key, via = T.ids[id], "id"
+        if not key then
+            key, via = keyOf(name), "name"
+            if key then
+                T.ids[id] = key
+                DB.totemIds = DB.totemIds or {}
+                DB.totemIds[id] = key
+            end
+        end
+        if not key then
+            -- not a totem, or one whose id we do not know while the game hides its name
+            if not name and not T.unknown[id] then
+                T.unknown[id] = true
+                log("cast %d: name hidden, id not a known totem", id)
+            end
+            return
+        end
+        if key == RECALL then
+            wipe(T.slots)
+            log("cast %d Totemic Recall by %s", id, via)
+            return
+        end
+        if key == CALL then                                   -- moves every totem to you
+            local here = where()
+            for _, s in pairs(T.slots) do s.pos = here; s.far = nil end
+            log("cast %d Totemic Call by %s, spot %s", id, via, here and "ok" or "hidden")
+            return
+        end
+        local info = INFO[key]
+        local len = (DB.totemLen and DB.totemLen[key]) or T.len[key] or info.len or 300
+        local icon, from = T.icons[key], "saved"
+        if not icon then
+            from = "none"
+            local okT, tex = pcall(C_Spell.GetSpellTexture, id)
+            if okT and tex ~= nil then
+                icon = tex
+                if secret(tex) then from = "hidden" else from = "read"; T.icons[key] = tex end
+            end
+        end
+        local pos = where()
+        T.slots[info.slot] = { key = key, name = name or key, info = info, start = now, dur = len, gone = now + len,
+                               icon = icon, pos = pos, cast = true }
+        log("cast %d %s by %s, name %s, icon %s, spot %s, %.0fs", id, key, via, name and "ok" or "hidden", from,
+            pos and "ok" or "hidden", len)
+    end
+
+    local tick
+    local function update()
+        if not DB then return end
+        local mine = CLASS == "SHAMAN" and DB.totemBar ~= false
+        local preview = T.placing or (mine and DB.locked == false)
+        f:EnableMouse(preview and true or false)
+        if not mine and not preview then
+            quiet(); f.up = false; f:Hide(); f:SetScript("OnUpdate", nil)
+            return
+        end
+        local now = GetTime()
+        if mine and T.stale and now >= T.learnAt then learn(now) end
+        local any, far = false, 0
+        local debug = debugOn()
+        for i, slot in ipairs(ORDER) do
+            local b = f.buttons[i]
+            local game = mine and read(slot, now) or "off"
+            local s = mine and T.slots[slot] or nil
+            gateState.ok, gateState.n, gateState[1] = true, 0, nil
+            if s and s.gate ~= nil then need(gateState, s.gate) end
+            -- a totem we know nothing about needs the game's hidden "it is up" answer, or it stays off
+            if s and s.mystery and not gateState[1] then s = nil end
+            local shown, on, path = false, nil, "-"
+            if s and s.mystery then
+                -- hidden and not our cast: the game's own icon and time, or nothing at all
+                shown = setIcon(b, s.icon, nil)
+                if shown then hiddenTime(b, slot, s) end
+                b.time:SetTextColor(1, 1, 1)
+            elseif s then
+                shown = setIcon(b, s.icon or T.icons[s.key], ELEMENT_ICON[slot])
+                b.cd:Hide()
+                local left = s.dur and s.dur > 0 and (s.start + s.dur - now) or nil
+                setText(b.time, left and clock(left) or "")
+                if left and left <= 10 then b.time:SetTextColor(1, 0.3, 0.2) else b.time:SetTextColor(1, 1, 1) end
+                on, path = reach(s, now)
+            end
+            if shown then
+                any = true
+                if gateState[1] then safeAlpha(b.gate, gateState[1]) else b.gate:SetAlpha(1) end
+                s.far = on == false
+                if s.far then far = far + 1 end
+                paint(b, (on == true and "on") or (on == false and "far") or "plain")
+                b:Show()
+            elseif preview then                      -- unlocked or Settings: show where each element sits
+                b.gate:SetAlpha(1); b.cd:Hide()
+                setIcon(b, nil, ELEMENT_ICON[slot])
+                paint(b, "plain")
+                setText(b.time, tr(ELEMENT[slot])); b.time:SetTextColor(1, 0.82, 0)
+                b:Show()
+            else
+                b.state = nil; b.shownIcon = nil
+                b.cd:Hide(); b:Hide()
+            end
+            if debug then
+                local sig = game .. "|" .. (s and s.key or "-") .. "|" .. tostring(shown) .. "|" .. path .. "|" .. tostring(on)
+                if b.sig ~= sig then
+                    b.sig = sig
+                    log("%s: game %s, %s, %s, range %s by %s", ELEMENT[slot], game,
+                        s and (s.mystery and "not our cast" or s.cast and ("own cast " .. s.key) or ("read " .. s.key)) or "empty",
+                        shown and "shown" or "not shown",
+                        (on == true and "on") or (on == false and "far") or "unknown", path)
+                end
+            end
+        end
+        if any or preview then
+            local ax, ay = home()
+            if f.up ~= true or ax ~= T.ax or ay ~= T.ay or (tonumber(DB.scale) or 1) ~= T.all then T.apply() end
+            if f.up ~= true then f.up = true; f:Show() end
+        elseif f.up ~= false then
+            f.up = false; f:Hide()
+        end
+        f:SetScript("OnUpdate", any and tick or nil)
+        -- the loud warning: in a fight, far for 1.5 s, shown for a few seconds, not again for 10
+        if far > 0 and DB.totemFar ~= false and InCombatLockdown() and not T.placing then
+            T.farSince = T.farSince or now
+            local t = now - T.farSince
+            if not T.warn and t >= FAR_WAIT and t < FAR_WAIT + WARN_SHOWN and now >= T.nextWarn then
+                T.warn = true; T.nextWarn = now + WARN_GAP
+                w.word:SetText(tr("TOTEMS FAR"))
+                w:Show(); w.pulse:Play()
+                if (DB.sound or DB.voice) and now > T.soundAt then
+                    T.soundAt = now + WARN_GAP
+                    local spoken = DB.voice and DRU.speak and DRU.speak("Totems far")
+                    if DB.sound and not spoken and PlaySound and SOUNDKIT and SOUNDKIT.RAID_WARNING then
+                        PlaySound(SOUNDKIT.RAID_WARNING, "Master")
+                    end
+                end
+            elseif T.warn and t >= FAR_WAIT + WARN_SHOWN then
+                T.warn = false; w.pulse:Stop(); w:Hide()
+            end
+        else
+            quiet()
+        end
+    end
+    local function safeUpdate()
+        if DB and not pcall(update) then quiet(); f.up = false; f:Hide() end
+    end
+    T.update = safeUpdate
+    local wait = 0
+    tick = function(_, dt)                 -- runs only while a totem is down
+        wait = wait + dt
+        if wait < 0.2 then return end
+        wait = 0
+        safeUpdate()
+    end
+
+    -- Settings preview: shows the bar so you can see your changes and drag it.
+    function T.isPlacing() return T.placing end
+    function T.place(on)
+        on = on and true or false
+        if on == T.placing then if on then T.apply() end return end
+        T.placing = on
+        if on then T.apply() end
+        safeUpdate()
+    end
+
+    -- /bb totems check: what the bar sees right now (handy to run once in a fight)
+    function T.report()
+        local now = GetTime()
+        local function yn(v) return v and "yes" or "no" end
+        local canRead, canName = false, false
+        if GetTotemInfo then
+            local ok, have = pcall(GetTotemInfo, 1)
+            canRead = ok and not secret(have)
+        end
+        for _, id in pairs(T.known or {}) do canName = spellName(id) ~= nil break end
+        say("can read: totems %s, buffs %s, spell names %s, your spot %s.", yn(canRead), yn(not DRU.auraLock()),
+            yn(canName), yn(where() ~= nil))
+        local n = 0
+        for _, slot in ipairs(ORDER) do
+            local s = T.slots[slot]
+            if s and s.mystery then
+                n = n + 1
+                say("  %s: hidden by the game, not seen as your cast", ELEMENT[slot])
+            elseif s then
+                n = n + 1
+                local on, path = reach(s, now)
+                local d = yards(s.pos)
+                say("  %s: %s, %s%s", ELEMENT[slot], tostring(s.name),
+                    (not (s.info and s.info.buff) and "no buff to check") or (on == true and ("ON YOU (" .. path .. ")"))
+                        or (on == false and ("FAR (" .. path .. ")")) or "can't tell",
+                    d and string.format(", %d yd away", d) or "")
+            end
+        end
+        if n == 0 then say("  no totems down.") end
+        -- the Cooldown Manager: the only way to see a totem's buff in a fight
+        local A = DBagsAlertsState.auras
+        local buffs = {}
+        for key, info in pairs(INFO) do
+            local s = T.slots[info.slot]
+            if info.buff and ((T.known and T.known[key]) or (s and s.key == key)) then buffs[#buffs + 1] = info.buff end
+        end
+        table.sort(buffs)
+        if #buffs == 0 then return end
+        local cdm = DBagsAlertsState.cdm
+        if not (A and cdm and C_CooldownViewer) then say("Cooldown Manager: this game version has none.") return end
+        if cdm.off then say("Cooldown Manager: it is off. Turn it on in the game's Options.") return end
+        local add = {}
+        for _, buff in ipairs(buffs) do
+            local up, e = DRU.cdmUp(buff, "player", true)
+            local watch = e and e.m and e.m[1] and e.m[1].up
+            local words
+            if watch and watch.state == "ready" then
+                words = (up == true and "ON YOU") or (up == false and "NOT ON YOU") or "no answer yet"
+            elseif watch and watch.state ~= "pending" and watch.reason == "no-entry" then
+                words = "can't be tracked"
+            elseif watch and watch.state ~= "pending" then
+                words = "not added"; add[#add + 1] = buff
+            else
+                words = "not read yet"
+            end
+            say("  Cooldown Manager, %s: %s", buff, words)
+        end
+        if #add > 0 then
+            say("For FAR in a fight, add to Cooldown Manager > Tracked Buffs: %s.", table.concat(add, ", "))
+        end
+    end
+
+    local watch = CreateFrame("Frame")
+    local EVENTS = { PLAYER_TOTEM_UPDATE = true, PLAYER_ENTERING_WORLD = true, PLAYER_REGEN_DISABLED = true,
+                     PLAYER_REGEN_ENABLED = true, PLAYER_DEAD = true }
+    local BOOK = { SPELLS_CHANGED = true, LEARNED_SPELL_IN_TAB = true, PLAYER_ENTERING_WORLD = true, PLAYER_REGEN_ENABLED = true }
+    local MINE = { UNIT_AURA = true, UNIT_INVENTORY_CHANGED = true, UNIT_SPELLCAST_SUCCEEDED = true }
+    for e in pairs(EVENTS) do pcall(watch.RegisterEvent, watch, e) end
+    for e in pairs(BOOK) do pcall(watch.RegisterEvent, watch, e) end
+    for e in pairs(MINE) do pcall(watch.RegisterUnitEvent, watch, e, "player") end
+    watch:SetScript("OnEvent", function(_, event, unit, _, id)
+        if not DB or CLASS ~= "SHAMAN" then return end
+        if BOOK[event] then T.stale = true end          -- the id table is made again at the next calm moment
+        if MINE[event] then
+            if plain(unit, nil) ~= "player" then return end
+            if event == "UNIT_SPELLCAST_SUCCEEDED" and DB.totemBar ~= false then pcall(cast, id) end
+        elseif not EVENTS[event] and not BOOK[event] then
+            return
+        end
+        safeUpdate()
+    end)
+end
+DRU.totemBuild(); DRU.totemBuild = nil
 
 end   -- events block
 
@@ -5887,7 +7425,7 @@ end   -- events block
 local makeMacros, toggleSettings
 do
 ---------------------------------------------------------------------------
--- Settings window (/pa). Plain words, big boxes, no commands to remember.
+-- Settings window (/bb). Plain words, big boxes, no commands to remember.
 ---------------------------------------------------------------------------
 -- What each alert means, in plain words (shown in the settings window).
 local PLAIN = {
@@ -5910,6 +7448,12 @@ local PLAIN = {
     rend = { "Rend", "Start of a fight." },
     shout = { "Battle Shout", "Buff missing." },
     bloodrage = { "Bloodrage", "Low rage or before a pull. Hides below your low-health warning (at least 35%)." },
+    fWhirl = { "Whirlwind (Fury)", "Ready. Your first attack, even on one enemy." },
+    fBlood = { "Bloodthirst (Fury)", "Ready. Second after Whirlwind." },
+    fOver = { "Overpower (Fury)", "Target dodged and you have under 25 rage." },
+    fDeath = { "Death Wish (Fury)", "Elites and packs of 2 or more." },
+    fReck = { "Reckless Swings (Fury)", "Ready and you have over 30% health." },
+    fBerserk = { "Berserker Rage (Fury)", "Under 30 rage, with Improved Berserker Rage." },
     rfury = { "Righteous Fury", "Tank threat buff missing." },
     seal = { "Seal", "No seal active." },
     holyshield = { "Holy Shield", "Not active." },
@@ -5955,6 +7499,101 @@ local PLAIN = {
 -- using Blizzard's own CreateMacro. Normal macros: one press = one thing.
 ---------------------------------------------------------------------------
 local Q = 134400   -- question-mark icon: with #showtooltip WoW shows the real spell icon
+
+-- Sword and board: the shield macros put your shield on first (Icy Veins' "stance dance plus weapon
+-- swap" idea), and BB Weapons puts your dual-wield off-hand (or two-hander) back. Items are found in
+-- your bags and remembered per character by item number, so no names need typing. Weapons can be
+-- swapped in combat; the macro text itself is only rewritten out of combat.
+do
+    local MH, OH = 16, 17
+    local ONE = { INVTYPE_WEAPON = true, INVTYPE_WEAPONMAINHAND = true }
+    local OFF = { INVTYPE_WEAPON = true, INVTYPE_WEAPONOFFHAND = true }
+    local function slotOf(id)
+        if type(id) ~= "number" or not (C_Item and C_Item.GetItemInfoInstant) then return nil end
+        local ok, _, _, _, loc = pcall(C_Item.GetItemInfoInstant, id)
+        return ok and type(loc) == "string" and loc or nil
+    end
+    local function level(id)
+        local get = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+        local ok, _, _, _, lvl = pcall(get, id)
+        return ok and type(lvl) == "number" and lvl or 0
+    end
+    local function have(id)
+        if type(id) ~= "number" then return false end
+        local okE, eq = pcall(IsEquippedItem, id)
+        if okE and eq == true then return true end
+        local count = (C_Item and C_Item.GetItemCount) or GetItemCount
+        local okC, n = pcall(count, id)
+        return okC and type(n) == "number" and n > 0
+    end
+    local function equipped(slot)
+        local ok, id = pcall(GetInventoryItemID, "player", slot)
+        return ok and type(id) == "number" and id or nil
+    end
+    local function gear()
+        DB.gear = DB.gear or {}
+        local name = plain(UnitName("player"), "?") or "?"
+        local key = name .. "-" .. tostring(GetRealmName and GetRealmName() or "")
+        DB.gear[key] = DB.gear[key] or {}
+        return DB.gear[key]
+    end
+    -- Returns shield id, one-hander id (only when your main hand is not one already), saved gear.
+    function DRU.swordBoard()
+        local g = gear()
+        local mh, oh = equipped(MH), equipped(OH)
+        local mhLoc, ohLoc = slotOf(mh), slotOf(oh)
+        if ONE[mhLoc] then g.mh = mh elseif mhLoc == "INVTYPE_2HWEAPON" then g.two, g.oh = mh, nil end
+        if OFF[ohLoc] then g.oh, g.two = oh, nil end
+        if ohLoc == "INVTYPE_SHIELD" then g.shield = oh end
+        local bestS, bestSL, best1, best1L = nil, -1, nil, -1
+        local C = C_Container
+        if C and C.GetContainerNumSlots and C.GetContainerItemID then
+            for bag = 0, 4 do
+                local okN, n = pcall(C.GetContainerNumSlots, bag)
+                for slot = 1, (okN and type(n) == "number" and n or 0) do
+                    local okI, id = pcall(C.GetContainerItemID, bag, slot)
+                    local loc = okI and slotOf(id)
+                    if loc == "INVTYPE_SHIELD" and level(id) > bestSL then bestS, bestSL = id, level(id) end
+                    if ONE[loc] and level(id) > best1L then best1, best1L = id, level(id) end
+                end
+            end
+        end
+        local shield = (ohLoc == "INVTYPE_SHIELD" and oh) or (have(g.shield) and g.shield) or bestS
+        local one
+        if not ONE[mhLoc] then one = (have(g.mh) and g.mh) or best1 end
+        return shield, one, g
+    end
+    -- the lines that put sword and board on (nothing when you have no shield)
+    function DRU.boardLines()
+        local shield, one = DRU.swordBoard()
+        if not shield then return "" end
+        local t = ""
+        if one then t = string.format("/equipslot [noequipped:Shields] %d item:%d\n", MH, one) end
+        return t .. string.format("/equipslot [noequipped:Shields] %d item:%d\n", OH, shield)
+    end
+    function DRU.weaponLines()
+        local _, _, g = DRU.swordBoard()
+        if have(g.two) then return string.format("/equipslot %d item:%d\n", MH, g.two) end
+        if have(g.oh) then return string.format("/equipslot %d item:%d\n", OH, g.oh) end
+        return ""
+    end
+    -- One button both ways, decided by stance (the macro reads the stance it started in, so the
+    -- equip line and the stance line always agree): not in Defensive -> shield on + Defensive;
+    -- in Defensive -> damage weapon back on + Berserker (Battle before you have it).
+    function DRU.toggleLines()
+        local shield, one, g = DRU.swordBoard()
+        if not shield then return "" end
+        one = one or (have(g.mh) and g.mh) or nil
+        if have(g.two) and one then
+            return string.format("/equipslot [stance:2] %d item:%d; %d item:%d\n", MH, g.two, MH, one)
+                .. string.format("/equipslot [nostance:2] %d item:%d\n", OH, shield)
+        end
+        if have(g.oh) then
+            return string.format("/equipslot [stance:2] %d item:%d; %d item:%d\n", OH, g.oh, OH, shield)
+        end
+        return string.format("/equipslot [nostance:2] %d item:%d\n", OH, shield)
+    end
+end
 -- Every attack macro starts auto-attack. Defensive-only moves swap you back to
 -- Defensive Stance first (press once = stance, again = the move), so they also
 -- work after a stance dance. Shield Block rides along on Slam/Revenge - it is off
@@ -5973,17 +7612,30 @@ local WARRIOR_MACROS = {
       "Rend + auto-attack." },
     { "PA Strike", "#showtooltip\n/startattack\n/cast [mod:shift] Cleave; Heroic Strike",
       "Heroic Strike. Shift: Cleave." },
+    -- Execute does not work in Defensive Stance: first press swaps out (Berserker once you have it)
+    { "PA Execute", function()
+          local s = spell["Berserker Stance"] and "Berserker Stance" or "Battle Stance"
+          return "#showtooltip Execute\n/startattack\n/cast [stance:2] " .. s .. "; Execute"
+      end, "Execute. In Defensive: 1st press leaves it, 2nd Execute." },
     { "PA VRush", "#showtooltip Victory Rush\n/startattack\n/cast Victory Rush",
       "Victory Rush + auto-attack." },
     { "PA Bloodrage", "#showtooltip Bloodrage\n/startattack\n/cast Bloodrage",
       "Bloodrage (free rage) + auto-attack." },
-    { "PA Block", "#showtooltip Shield Block\n/startattack\n/cast [nostance:2] Defensive Stance; Shield Block",
-      "Shield Block (goes Defensive first if needed)." },
+    { "PA Block", function()
+          return "#showtooltip Shield Block\n/startattack\n" .. DRU.boardLines() .. "/cast [nostance:2] Defensive Stance; Shield Block"
+      end, "Shield Block. Puts your shield on and goes Defensive first if needed (press again)." },
     -- threat / control
     { "PA Taunt", "#showtooltip Taunt\n/startattack\n/cast [nostance:2] Defensive Stance; [@mouseover,harm,nodead][] Taunt",
       "Mouseover taunt (goes Defensive first if needed)." },
-    { "PA Interrupt", "#showtooltip\n/startattack\n/cast [@mouseover,harm,nodead,stance:3][stance:3] Pummel; [@mouseover,harm,nodead][] Shield Bash",
-      "Mouseover Shield Bash / Pummel." },
+    -- Wowhead's "clever interrupt": Pummel in Berserker, Shield Bash with a shield on,
+    -- and with no shield outside Berserker the first press goes Berserker for Pummel
+    { "PA Interrupt", function()
+          if not spell["Berserker Stance"] then
+              return "#showtooltip\n/startattack\n/cast [@mouseover,harm,nodead][] Shield Bash"
+          end
+          return "#showtooltip\n/startattack\n/cast [@mouseover,harm,nodead,stance:3][stance:3] Pummel; "
+              .. "[@mouseover,harm,nodead,equipped:Shields][equipped:Shields] Shield Bash; Berserker Stance"
+      end, "Mouseover interrupt: Pummel in Berserker, Shield Bash with a shield on." },
     { "PA Charge", function()
           -- Vanguard (talent, 25+): Charge works in Defensive, so don't leave it
           local okI, info = pcall(C_Spell.GetSpellInfo, "Vanguard")
@@ -5992,7 +7644,7 @@ local WARRIOR_MACROS = {
           if known then return "#showtooltip Charge\n/startattack\n/cast Charge" end
           return "#showtooltip Charge\n/startattack\n/cast [nostance:1] Battle Stance; Charge"
       end,
-      "Charge. Before Vanguard (25): 1st press Battle, 2nd Charge. Run /pa macros again after 25." },
+      "Charge. Before Vanguard (25): 1st press Battle, 2nd Charge. Run /bb macros again after 25." },
     { "PA Pull", "#showtooltip\n/cast [equipped:Bows] Shoot Bow; [equipped:Guns] Shoot Gun; [equipped:Crossbows] Shoot Crossbow; Throw",
       "Ranged pull." },
     -- stance dancing in combat
@@ -6004,10 +7656,44 @@ local WARRIOR_MACROS = {
       "Berserker Stance, then Intercept." },
     { "PA Fear Break", "#showtooltip Berserker Rage\n/cast [nostance:3] Berserker Stance; Berserker Rage",
       "Berserker Stance, then Berserker Rage." },
+    -- Fury (dual wield): all in Berserker Stance
+    { "PA Whirlwind", "#showtooltip Whirlwind\n/startattack\n/cast [nostance:3] Berserker Stance; Whirlwind",
+      "Whirlwind (goes Berserker first if needed)." },
+    { "PA Bloodthirst", "#showtooltip Bloodthirst\n/startattack\n/cast Bloodthirst",
+      "Bloodthirst + auto-attack." },
+    -- your burst racial rides along: it is off the global cooldown, so both go in one press
+    { "PA Death Wish", function()
+          local racial = ""
+          for _, r in ipairs({ "Elune's Light", "Blood Fury", "Berserking" }) do
+              if spell[r] then racial = "/cast " .. r .. "\n" break end
+          end
+          return "#showtooltip Death Wish\n/startattack\n" .. racial .. "/cast Death Wish"
+      end, "Death Wish + your burst racial + auto-attack." },
+    { "PA Reckless", "#showtooltip Reckless Swings\n/startattack\n/cast Reckless Swings",
+      "Reckless Swings + auto-attack." },
     { "PA Retaliation", "#showtooltip Retaliation\n/startattack\n/cast [nostance:1] Battle Stance; Retaliation",
       "Battle Stance, then Retaliation. Press again after switching stance." },
-    { "PA Wall", "#showtooltip Shield Wall\n/cast [nostance:2] Defensive Stance; Shield Wall",
-      "Shield Wall (goes Defensive first if needed)." },
+    { "PA Wall", function()
+          return "#showtooltip Shield Wall\n" .. DRU.boardLines() .. "/cast [nostance:2] Defensive Stance; Shield Wall"
+      end, "Shield Wall. Puts your shield on and goes Defensive first if needed (press again)." },
+    -- sword and board on / off (PvP and "oh no" moments)
+    { "PA Board", function()
+          local st = spell["Berserker Stance"] and "Berserker Stance" or "Battle Stance"
+          return "#showtooltip\n" .. DRU.toggleLines() .. "/cast [stance:2] " .. st .. "; Defensive Stance"
+      end, "Sword and board on/off: shield + Defensive, press again for your weapon + Berserker." },
+    { "PA Weapons", function()
+          local st = spell["Berserker Stance"] and "Berserker Stance" or "Battle Stance"
+          return "#showtooltip " .. st .. "\n" .. DRU.weaponLines() .. "/cast [stance:2] " .. st
+      end, "Back to your damage weapons (off-hand or two-hander) + damage stance." },
+    -- PvP
+    { "PA Disarm", "#showtooltip Disarm\n/startattack\n/cast [nostance:2] Defensive Stance; [@mouseover,harm,nodead][] Disarm",
+      "Mouseover Disarm (goes Defensive first if needed)." },
+    { "PA Hamstring", function()
+          local st = spell["Berserker Stance"] and "Berserker Stance" or "Battle Stance"
+          return "#showtooltip Hamstring\n/startattack\n/cast [stance:2] " .. st .. "; [@mouseover,harm,nodead][] Hamstring"
+      end, "Mouseover Hamstring (leaves Defensive first if needed)." },
+    { "PA Fear Shout", "#showtooltip Intimidating Shout\n/cast Intimidating Shout",
+      "Intimidating Shout (Fury talent): fear the enemies around you." },
     { "PA Stance", "#showtooltip\n/cast [stance:2] Battle Stance; Defensive Stance",
       "Swap stance: Defensive <-> Battle. Icon shows where it goes.", "PA Defensive" },
 }
@@ -6037,6 +7723,15 @@ local PALADIN_MACROS = {
       "Blessing of Protection on mouseover friend." },
     { "PP Freedom", "#showtooltip Blessing of Freedom\n/cast [@mouseover,help,nodead][@player] Blessing of Freedom",
       "Blessing of Freedom on mouseover friend, or you." },
+    -- Wowhead (Prot): a mouseover dispel; Purify until you learn Cleanse
+    { "PP Cleanse", function()
+          local n = spell["Cleanse"] and "Cleanse" or "Purify"
+          return "#showtooltip " .. n .. "\n/cast [@mouseover,help,nodead][help,nodead][@player] " .. n
+      end, "Cleanse (or Purify) on mouseover friend, target, or you." },
+    -- Icy Veins (Ret): Judgement is off the global cooldown, so it lands with Repentance without breaking it
+    { "PP Repent", "#showtooltip Repentance\n/cast Repentance\n/cast Judgement", "Repentance + Judgement together." },
+    -- Wowhead (Prot): cancel the bubble once it cleared the debuff
+    { "PP Bubble Off", "/cancelaura Divine Shield", "Drop Divine Shield early." },
 }
 -- Druid: forms never cancel by accident (!), attacks start auto-attack, heals and buffs
 -- work on the friend under your mouse (or you).
@@ -6066,24 +7761,30 @@ local CLASS_MACROS = { WARRIOR = WARRIOR_MACROS, PALADIN = PALADIN_MACROS, DRUID
     { "PD Innervate", "#showtooltip Innervate\n/cast [@mouseover,help,nodead][@player] Innervate", "Innervate on mouseover healer, or you." },
 },
 -- Warlock: main nukes send your pet in too; DoTs, curses and Fear work on the mob
--- under your mouse (spread DoTs without changing target).
+-- under your mouse (spread DoTs without changing target). Hold Shift = your focus
+-- (Wowhead's Affliction tip: DoT / Fear the focus mob without switching targets).
+-- Curses are their own macros: Icy Veins uses Elements on durable mobs, Weakness vs melee.
 WARLOCK = {
     { "PK Bolt", "#showtooltip Shadow Bolt\n/petattack\n/cast [@mouseover,harm,nodead][] Shadow Bolt", "Shadow Bolt (mouseover or target); pet stays on your target." },
-    { "PK Immolate", "#showtooltip Immolate\n/petattack\n/cast [@mouseover,harm,nodead][] Immolate", "Immolate (mouseover or target); pet stays on your target." },
+    { "PK Immolate", "#showtooltip Immolate\n/petattack\n/cast [mod:shift,@focus,harm,nodead][@mouseover,harm,nodead][] Immolate", "Immolate (mouseover or target; Shift = focus); pet stays on your target." },
     { "PK Searing", "#showtooltip Searing Pain\n/petattack\n/cast [@mouseover,harm,nodead][] Searing Pain", "Searing Pain (mouseover or target); pet stays on your target." },
     { "PK Conflag", "#showtooltip Conflagrate\n/petattack\n/cast [@mouseover,harm,nodead][] Conflagrate", "Conflagrate (mouseover or target); pet stays on your target." },
-    { "PK Corruption", "#showtooltip Corruption\n/cast [@mouseover,harm,nodead][] Corruption", "Mouseover Corruption." },
+    { "PK Corruption", "#showtooltip Corruption\n/cast [mod:shift,@focus,harm,nodead][@mouseover,harm,nodead][] Corruption", "Mouseover Corruption. Shift: focus." },
     -- both names: Forever may call it Bane or Curse of Agony; only the one you know casts
-    { "PK Agony", "#showtooltip\n/cast [@mouseover,harm,nodead][] Bane of Agony\n/cast [@mouseover,harm,nodead][] Curse of Agony",
-      "Mouseover Agony." },
-    { "PK Siphon", "#showtooltip Siphon Life\n/cast [@mouseover,harm,nodead][] Siphon Life", "Mouseover Siphon Life." },
-    { "PK Curse", function()
-          local n = spell["Curse of the Elements"] and "Curse of the Elements" or "Curse of Weakness"
-          return "#showtooltip " .. n .. "\n/cast [@mouseover,harm,nodead][] " .. n
-      end, "Mouseover Curse of the Elements (Weakness before you have it)." },
-    { "PK Fear", "#showtooltip Fear\n/cast [@mouseover,harm,nodead][] Fear", "Mouseover Fear." },
+    { "PK Agony", "#showtooltip\n/cast [mod:shift,@focus,harm,nodead][@mouseover,harm,nodead][] Bane of Agony\n/cast [mod:shift,@focus,harm,nodead][@mouseover,harm,nodead][] Curse of Agony",
+      "Mouseover Agony. Shift: focus." },
+    { "PK Siphon", "#showtooltip Siphon Life\n/cast [mod:shift,@focus,harm,nodead][@mouseover,harm,nodead][] Siphon Life", "Mouseover Siphon Life. Shift: focus." },
+    -- the old "PK Curse" becomes Elements, so it keeps its action bar spot
+    { "PK Elements", "#showtooltip Curse of the Elements\n/cast [mod:shift,@focus,harm,nodead][@mouseover,harm,nodead][] Curse of the Elements",
+      "Curse of the Elements (level 20): bosses and tough mobs. Shift: focus.", "PK Curse" },
+    { "PK Weakness", "#showtooltip Curse of Weakness\n/cast [mod:shift,@focus,harm,nodead][@mouseover,harm,nodead][] Curse of Weakness",
+      "Curse of Weakness: big melee hitters. Shift: focus." },
+    { "PK Fear", "#showtooltip Fear\n/cast [mod:shift,@focus,harm,nodead][@mouseover,harm,nodead][] Fear", "Mouseover Fear. Shift: focus." },
+    { "PK Focus", "/focus [@mouseover,harm,nodead][]", "Make the mob under your mouse (or your target) your focus." },
     { "PK Drain Life", "#showtooltip Drain Life\n/cast [@mouseover,harm,nodead][] Drain Life", "Mouseover Drain Life." },
     { "PK Drain Soul", "#showtooltip Drain Soul\n/cast [@mouseover,harm,nodead][] Drain Soul", "Mouseover Drain Soul (shards)." },
+    -- Icy Veins: AoE is for dungeon packs the tank holds, not solo questing
+    { "PK Rain", "#showtooltip Rain of Fire\n/cast [@cursor] Rain of Fire", "Rain of Fire right where your mouse is (dungeon packs)." },
     { "PK Life Tap", "#showtooltip Life Tap\n/cast Life Tap", "Life Tap." },
     { "PK Healthstone", "#showtooltip\n/use Major Healthstone\n/use Greater Healthstone\n/use Healthstone\n"
           .. "/use Lesser Healthstone\n/use Minor Healthstone", "Eat your Healthstone (any size)." },
@@ -6101,7 +7802,84 @@ CLASS_MACROS.PRIEST = {
     { "Priest Penance", "#showtooltip Penance\n/cast [@mouseover,help,nodead][help,nodead][harm,nodead][@player] Penance", "Heal an ally or hit your enemy." },
     { "Priest Mending", "#showtooltip Prayer of Mending\n/cast [@mouseover,help,nodead][help,nodead][@player] Prayer of Mending", "Send a bouncing heal." },
     { "Priest Wand", "#showtooltip Shoot\n/cast !Shoot", "Start your wand." },
+    { "Priest Dispel", "#showtooltip Dispel Magic\n/cast [@mouseover,help,nodead][@mouseover,harm,nodead][help,nodead][harm,nodead][@player] Dispel Magic",
+      "Dispel Magic: mouseover friend or enemy, target, or you." },
 }
+
+-- Hunter: Icy Veins' pet macros (Beast Mastery / Marksmanship / Survival leveling pages)
+CLASS_MACROS.HUNTER = {
+    { "PH Mark", "#showtooltip Hunter's Mark\n/petattack\n/cast Hunter's Mark", "Hunter's Mark + send your pet in. Start fights with it." },
+    { "PH Shot", "#showtooltip Auto Shot\n/petfollow [@target,noexists]\n/petattack [@pettarget,noexists]\n/cast !Auto Shot",
+      "Auto Shot; pet attacks your target. Never stops Auto Shot." },
+    { "PH Pet Back", "/petstopattack\n/petpassive\n/petfollow", "Pet stops, goes passive and comes back." },
+}
+
+-- Rogue: Wowhead says Pick Pocket fits in your opener (free gold); Icy Veins (Sub) puts
+-- Premeditation in front of Ambush. Weapon-swap macros need your own weapon names: not made.
+CLASS_MACROS.ROGUE = {
+    { "PR Ambush", function()
+          return "#showtooltip Ambush\n/cast [stealth] Pick Pocket\n" .. (spell["Premeditation"] and "/cast Premeditation\n" or "") .. "/cast Ambush"
+      end, "From stealth: Pick Pocket, then Ambush." },
+    { "PR Garrote", "#showtooltip Garrote\n/cast [stealth] Pick Pocket\n/cast Garrote", "From stealth: Pick Pocket, then Garrote." },
+    { "PR Cheap Shot", "#showtooltip Cheap Shot\n/cast [stealth] Pick Pocket\n/cast Cheap Shot", "From stealth: Pick Pocket, then Cheap Shot." },
+    { "PR Strike", "#showtooltip Sinister Strike\n/startattack\n/cast Sinister Strike", "Sinister Strike + auto-attack." },
+    { "PR Kick", "#showtooltip Kick\n/cast [@mouseover,harm,nodead][] Kick", "Mouseover Kick." },
+}
+
+-- Mage: the guides have no macros; just the mouseover interrupt they all use
+CLASS_MACROS.MAGE = {
+    { "PM Counter", "#showtooltip Counterspell\n/cast [@mouseover,harm,nodead][] Counterspell", "Mouseover Counterspell." },
+    { "PM Poly", "#showtooltip Polymorph\n/cast [mod:shift,@focus,harm,nodead][@mouseover,harm,nodead][] Polymorph", "Mouseover Polymorph. Shift: focus." },
+    { "PM Wand", "#showtooltip Shoot\n/cast !Shoot", "Wand. Pressing it again never stops it." },
+}
+-- Shaman: melee hits start auto-attack, Shocks and Bolts work on the mob under your mouse,
+-- heals on the friend under your mouse (or you). Shield and weapon pick the best one you
+-- know (Icy Veins / Wowhead Forever: Water Shield once learned, Windfury Weapon from 30).
+CLASS_MACROS.SHAMAN = {
+    { "PS Shock", "#showtooltip Earth Shock\n/cast [@mouseover,harm,nodead][] Earth Shock", "Mouseover Earth Shock (stops casts)." },
+    { "PS Purge", "#showtooltip Purge\n/cast [@mouseover,harm,nodead][] Purge", "Mouseover Purge." },
+    { "PS Storm", "#showtooltip Stormstrike\n/startattack\n/cast Stormstrike", "Stormstrike + auto-attack." },
+    { "PS Flame", "#showtooltip Flame Shock\n/cast [mod:shift,@focus,harm,nodead][@mouseover,harm,nodead][] Flame Shock",
+      "Mouseover Flame Shock. Shift: focus." },
+    { "PS Bolt", "#showtooltip Lightning Bolt\n/cast [@mouseover,harm,nodead][] Lightning Bolt", "Mouseover Lightning Bolt." },
+    { "PS Chain", "#showtooltip Chain Lightning\n/cast [@mouseover,harm,nodead][] Chain Lightning", "Mouseover Chain Lightning." },
+    { "PS Heal", function()
+          local h = spell["Lesser Healing Wave"] and "Lesser Healing Wave" or "Healing Wave"
+          return "#showtooltip " .. h .. "\n/cast [@mouseover,help,nodead][@player] " .. h
+      end, "Heal your mouseover friend, or you." },
+    { "PS Shield", function()
+          local h = spell["Water Shield"] and "Water Shield" or "Lightning Shield"
+          return "#showtooltip " .. h .. "\n/cast " .. h
+      end, "Your shield: Water Shield once you know it." },
+    { "PS Weapon", function()
+          local h = spell["Windfury Weapon"] and "Windfury Weapon" or "Rockbiter Weapon"
+          return "#showtooltip " .. h .. "\n/cast " .. h
+      end, "Weapon buff: Windfury once you know it, else Rockbiter." },
+    { "PS Wolf", "#showtooltip Ghost Wolf\n/cast !Ghost Wolf", "Ghost Wolf. Pressing it again never drops you out." },
+}
+
+-- Battle Buddy names: every macro is "BB <name>". Old names (PA, PP, PD, PK, PH, PR, PM,
+-- PS, Priest, plus any older rename in m[4]) are found and renamed in place, so each macro
+-- keeps its action bar spot.
+for _, list in pairs(CLASS_MACROS) do
+    for _, m in ipairs(list) do
+        local short = m[1]:match("^P[A-Z] (.+)$") or m[1]:match("^Priest (.+)$")
+        if short then
+            m.old = { m[1] }
+            if m[4] then m.old[2] = m[4] end
+            m[1] = "BB " .. short
+        end
+    end
+end
+DRU.CLASS_MACROS = CLASS_MACROS   -- read by tests
+local function findMacro(m)
+    local idx = GetMacroIndexByName(m[1])
+    if idx and idx > 0 then return idx end
+    for _, o in ipairs(m.old or {}) do
+        idx = GetMacroIndexByName(o)
+        if idx and idx > 0 then return idx end
+    end
+end
 
 makeMacros = function()
     local list = CLASS_MACROS[CLASS]
@@ -6112,9 +7890,7 @@ makeMacros = function()
     for _, m in ipairs(list) do
         local name, body = m[1], m[2]
         if type(body) == "function" then body = body() end   -- some macros depend on talents
-        local idx = GetMacroIndexByName(name)
-        -- renamed macro: rewrite the old one in place so it stays on your action bar
-        if (not idx or idx == 0) and m[4] then idx = GetMacroIndexByName(m[4]) end
+        local idx = findMacro(m)   -- an old name is rewritten in place: it stays on your action bar
         local ok
         if idx and idx > 0 then
             ok = pcall(EditMacro, idx, name, Q, body)
@@ -6134,6 +7910,37 @@ makeMacros = function()
     say("Open /macro, character tab.")
     for _, m in ipairs(list) do say("  |cffffd100%s|r - %s", m[1], m[3]) end
 end
+
+-- Macros you already have stay up to date: after you learn a spell or level up (out of
+-- combat), any of our macros whose text changed gets rewritten. Never makes new ones.
+function DRU.refreshMacros()
+    local list = CLASS_MACROS[CLASS]
+    if not list or InCombatLockdown() or not (EditMacro and GetMacroIndexByName and GetMacroBody) then return end
+    for _, m in ipairs(list) do
+        local body = m[2]
+        if type(body) == "function" then local ok, b = pcall(body); body = ok and b or nil end
+        local idx = findMacro(m)
+        if type(body) == "string" and idx and idx > 0 then
+            local okB, old = pcall(GetMacroBody, idx)
+            local okN, oldName = pcall(GetMacroInfo, idx)
+            local renamed = okN and type(oldName) == "string" and oldName ~= m[1]
+            if renamed or (okB and type(old) == "string" and old:gsub("%s+$", "") ~= body) then
+                pcall(EditMacro, idx, m[1], Q, body)
+            end
+        end
+    end
+end
+DRU.macroFrame = CreateFrame("Frame")
+for _, ev in ipairs({ "PLAYER_LEVEL_UP", "LEARNED_SPELL_IN_TAB", "SPELLS_CHANGED", "PLAYER_REGEN_ENABLED",
+                     "PLAYER_EQUIPMENT_CHANGED", "BAG_UPDATE_DELAYED" }) do   -- gear: the shield macros
+    pcall(DRU.macroFrame.RegisterEvent, DRU.macroFrame, ev)
+end
+DRU.macroFrame:SetScript("OnEvent", function(_, ev)
+    if ev == "PLAYER_REGEN_ENABLED" and not DRU.macroDirty then return end
+    if InCombatLockdown() then DRU.macroDirty = true return end
+    DRU.macroDirty = false
+    if C_Timer and C_Timer.After then C_Timer.After(1, function() pcall(DRU.refreshMacros) end) end
+end)
 
 local settings
 local function C(r, g, b) return r, g, b end
@@ -6216,7 +8023,7 @@ end
 -- Starter setup only changes presentation/features, never spell history or macros.
 function DBagsAlertsState.starterSetup(restore)
     if not DB or InCombatLockdown() then say("Change the setup after combat.");return false end
-    local keys={"scale","customSizes","locked","lux","off","stack","names","advice","target","casts","hideBlizz","cursor","buffNag","stanceNag","foodNag","stoneNag","stoneNeed","range","sound","dotBig","dotBigSound"}
+    local keys={"scale","customSizes","locked","lux","off","stack","names","advice","target","casts","hideBlizz","cursor","buffNag","stanceNag","foodNag","stoneNag","stoneNeed","range","sound","dotBig","dotBigSound","attackNag","totemBar","totemFar"}
     local modules={healerMana={"enabled","range"},partyDefensives={"enabled","groupRange","placeholders"},petPanel={"enabled"},followBuddy={"enabled"}}
     if restore then
         local old=DB.starterBackup;if not old then say("No previous setup saved.");return false end
@@ -6310,6 +8117,8 @@ local function buildSettings()
     check(display,"locked","Lock HUD position","Uncheck to drag the HUD.")
     check(display,"stack","Large spell cue","Show one clear next-spell cue.")
     check(display,"names","Spell names","Show the spell name below the cue.")
+    -- only with the partner add-on loaded: who shows the next button (click to change)
+    if type(_G.BattleBuddyLab)=="table" then button(display,"labMode",DRU.labLabel(),DRU.labCycle) end
     check(display,"classic","Classic borders","Use WoW borders and glossy bars.",function() return DB.style~="clean" end,function(v) DB.style=v and "classic" or "clean";relayout() end)
     check(display,"sound","Alert sound","Play a sound for danger alerts.")
     check(display,"voice","Alert voice","Say danger alerts out loud.")
@@ -6325,6 +8134,15 @@ local function buildSettings()
     check(frames,"casts","Cast bars","Show your casts and target casts.")
     check(frames,"range","Aggro dots","Green: on you. Yellow: threat at risk. Red: on someone else.")
     check(frames,"swing","Swing timer","Show melee or ranged attack timing.",function() return not DB.off.swing end,function(v) DB.off.swing=not v or nil;relayout() end)
+    do  -- the gold arrow over your target's nameplate (TargetArrow.lua)
+        local function arrowNow() local a=DBagsAlertsState.targetArrow;if a and a.update then a.update() end end
+        check(frames,"targetArrow","Target arrow","Big gold arrow over your target's nameplate.",nil,function(v) DB.targetArrow=v;arrowNow() end)
+        slider(frames,"targetArrowSize","Target arrow size",0.5,2,0.05,"%.2fx",function() return DB.targetArrowSize or 1 end,function(v) DB.targetArrowSize=v;arrowNow() end)
+        check(frames,"cdmInvisible","Hide Blizzard's Cooldown Manager","Makes it invisible but keeps it on, so Battle Buddy can still read your buffs in a fight. Set its bars to Always Visible in Edit Mode.",nil,function(v) DB.cdmInvisible=v;local i=DBagsAlertsState.cdmInvisible;if i and i.Update then i.Update() end end)
+        if CLASS=="WARRIOR" or CLASS=="SHAMAN" then
+            check(frames,"flurry","Flurry tracker","Flurry charges next to the next-spell cue. Needs the talent, and Flurry in the game's Cooldown Manager (Tracked Buffs). /bb flurry checks it.",nil,function(v) DB.flurry=v;local f=DBagsAlertsState.flurry;if f and f.update then f.update() end end)
+        end
+    end
     check(frames,"hideBlizz","Hide Blizzard frames","Turning this off needs /reload to restore the default frames.",nil,function(v) DB.hideBlizz=v;if v then hideBlizzard() else say("/reload restores Blizzard frames.") end end)
     local sizes=page("sizes","Sizes")
     slider(sizes,"scale","Whole HUD",0.6,2,0.05,"%.2fx",function() return DB.scale end,function(v) DB.scale=v;relayout() end)
@@ -6337,8 +8155,10 @@ local function buildSettings()
         {"alerts","Spell cues"},{"dots","Debuff timers"},{"cooldowns","Cooldown row"},
         {"buff","Buff reminder"},{"stance","Stance reminder"},{"food","Food reminder"},{"stone","Weapon stone"},
         {"player","All player bars",false},{"casts","Both cast bars",false},{"helpers","All reminders",false},
-        {"dotBig","Big DoT alert",false,0,true},   -- its own sliders: it is not part of the HUD block
+        {"dotBig","Big DoT alert",false,0,"dot"},   -- its own sliders: it is not part of the HUD block
+        {"attackBig","Attack alert",false,0,"attack"},
     }
+    if CLASS=="SHAMAN" and DRU.totems then parts[#parts+1]={"totemBar","Totem bar",false,0,"totem"} end
     -- The big DoT alert: size, place and opacity work without "Separate sizes". Any change shows
     -- the alert so you see it; it can also be dragged while it is shown this way.
     DRU.dotBigMoved=refresh
@@ -6351,6 +8171,32 @@ local function buildSettings()
         slider(group,"dotBigAlpha","Opacity",20,100,5,"%d%%",function() return math.floor((DB.dotBigAlpha or 1)*100+0.5) end,function(v) DB.dotBigAlpha=v/100;show() end)
         button(group,"dotBigMove","Show it (drag to move)",function() if DRU.dotBigPlace then DRU.dotBigPlace(not DRU.dotBigPlacing()) end end)
         button(group,"dotBigReset","Put it back",function() DB.dotBigSize,DB.dotBigX,DB.dotBigY,DB.dotBigAlpha=1,0,160,1;show();refresh() end)
+    end
+    -- The ATTACK! alert: the same four sliders, show and reset.
+    if DRU.attack then DRU.attack.moved=refresh end
+    if outer.HookScript then outer:HookScript("OnHide",function() if DRU.attack then DRU.attack.place(false) end end) end
+    local function attackBigGroup(group)
+        local A=DRU.attack
+        local function show() if A then A.place(true) end end
+        slider(group,"attackBigSize","Size",0.5,3,0.05,"%.2fx",function() return DB.attackBigSize or 1 end,function(v) DB.attackBigSize=v;show() end)
+        slider(group,"attackBigX","Left / right",-1000,1000,5,"%d px",function() return DB.attackBigX or 0 end,function(v) DB.attackBigX=v;show() end)
+        slider(group,"attackBigY","Up / down",-600,600,5,"%d px",function() return DB.attackBigY or 250 end,function(v) DB.attackBigY=v;show() end)
+        slider(group,"attackBigAlpha","Opacity",20,100,5,"%d%%",function() return math.floor((DB.attackBigAlpha or 1)*100+0.5) end,function(v) DB.attackBigAlpha=v/100;show() end)
+        button(group,"attackBigMove","Show it (drag to move)",function() if A then A.place(not A.isPlacing()) end end)
+        button(group,"attackBigReset","Put it back",function() DB.attackBigSize,DB.attackBigX,DB.attackBigY,DB.attackBigAlpha=1,0,250,1;show();refresh() end)
+    end
+    -- The Shaman totem bar: the same four sliders, show and reset.
+    if DRU.totems then DRU.totems.moved=refresh end
+    if outer.HookScript then outer:HookScript("OnHide",function() if DRU.totems then DRU.totems.place(false) end end) end
+    local function totemBarGroup(group)
+        local T=DRU.totems
+        local function show() if T then T.place(true) end end
+        slider(group,"totemBarSize","Size",0.5,3,0.05,"%.2fx",function() return DB.totemBarSize or 1 end,function(v) DB.totemBarSize=v;show() end)
+        slider(group,"totemBarX","Left / right",-1000,1000,5,"%d px",function() return DB.totemBarX or 0 end,function(v) DB.totemBarX=v;show() end)
+        slider(group,"totemBarY","Up / down",-600,600,5,"%d px",function() return DB.totemBarY or 0 end,function(v) DB.totemBarY=v;show() end)
+        slider(group,"totemBarAlpha","Opacity",20,100,5,"%d%%",function() return math.floor((DB.totemBarAlpha or 1)*100+0.5) end,function(v) DB.totemBarAlpha=v/100;show() end)
+        button(group,"totemBarMove","Show it (drag to move)",function() if T then T.place(not T.isPlacing()) end end)
+        button(group,"totemBarReset","Put it back",function() DB.totemBarSize,DB.totemBarX,DB.totemBarY,DB.totemBarAlpha=1,0,0,1;show();refresh() end)
     end
     local partLabel=sizes.body:CreateFontString(nil,"OVERLAY");styleText(partLabel,16,1,0.82,0.2)
     partLabel:SetPoint("TOP",sizes.body,"TOP",0,sizes.y-6)
@@ -6370,7 +8216,7 @@ local function buildSettings()
         local key,label,w,h,own=unpack(entry)
         local frame=CreateFrame("Frame",nil,sizes.body);frame:SetSize(490,350);frame:SetPoint("TOPLEFT",0,sizes.y)
         local group={body=frame,y=0};partGroups[i]=group
-        if own then dotBigGroup(group) else
+        if own=="attack" then attackBigGroup(group) elseif own=="totem" then totemBarGroup(group) elseif own then dotBigGroup(group) else
         slider(group,"size_"..key,"Size",0.6,2,0.05,"%.2fx",function() return DB.partSizes[key] or 1 end,
             function(v) if DB.customSizes then DB.partSizes[key]=v;relayout() end end,true)
         end
@@ -6415,8 +8261,15 @@ local function buildSettings()
     button(sizes,"petSize","Pet size and position",function() if DBagsAlertsState.openPetSettings then DBagsAlertsState.openPetSettings() end end)
     button(sizes,"resetSizes","Reset separate sizes",function() for key in pairs(DB.partSizes) do DB.partSizes[key]=1 end;DB.targetWidth=280;DB.targetHeight=9;DB.targetX=0;DB.targetY=0;DB.geometry={};relayout();refresh() end)
     local reminders=page("reminders","Reminders")
+    check(reminders,"attackNag","Attack reminder","Big ATTACK! when you fight without auto-attacking. Right-click the enemy, the Interact key or any BB macro starts it.",nil,function(v) DB.attackNag=v;if DRU.attack then DRU.attack.update() end end)
+    button(reminders,"attackBigPlace","Attack reminder size and place",function() selectPage("sizes");outer.selectPart("attackBig") end)
+    if CLASS=="SHAMAN" and DRU.totems then
+        check(reminders,"totemBar","Totem bar","Your totems with time left. Red FAR = you walked out of its range.",nil,function(v) DB.totemBar=v;DRU.totems.update() end)
+        check(reminders,"totemFar","Totems far warning","Big TOTEMS FAR in a fight when you leave your buff totems behind.",nil,function(v) DB.totemFar=v;DRU.totems.update() end)
+        button(reminders,"totemBarPlace","Totem bar size and place",function() selectPage("sizes");outer.selectPart("totemBar") end)
+    end
     for _,entry in ipairs({{"buffNag","Missing buff","Remind me about Battle Shout and other upkeep buffs."},
-        {"stanceNag","Defensive Stance","Warn when tanking in the wrong stance."},{"foodNag","Food buff","Show food I can eat for the XP buff."},
+        {"stanceNag","Stance","Warn when in the wrong stance: Defensive to tank, Berserker for Fury."},{"foodNag","Food buff","Show food I can eat for the XP buff."},
         {"stoneNag","Weapon stone","Remind me to sharpen or weight my weapon."},{"stoneNeed","Missing weapon stone","Show when I have no stone in my bags."},
         {"advice","Rage tips","Show short rage-spending advice."},{"cursor","Cursor ring","Keep the cursor easy to find."},
         {"cursorCombat","Cursor ring in combat only","Hide the ring outside combat."},
@@ -6493,10 +8346,11 @@ local function desc(v)
     return tostring(v)
 end
 
-SLASH_DBAGSALERTS1 = "/pa"
-SLASH_DBAGSALERTS2 = "/dba"
-SLASH_DBAGSALERTS3 = "/bbuddy"
-SLASH_DBAGSALERTS4 = "/battlebuddy"
+SLASH_DBAGSALERTS1 = "/bb"
+SLASH_DBAGSALERTS2 = "/bbuddy"
+SLASH_DBAGSALERTS3 = "/battlebuddy"
+SLASH_DBAGSALERTS4 = "/pa"    -- old name, still works
+SLASH_DBAGSALERTS5 = "/dba"
 SlashCmdList.DBAGSALERTS = function(msg)
     if not DB then
         local option = (msg or ""):lower():match("^%s*(%S*)")
@@ -6511,14 +8365,16 @@ SlashCmdList.DBAGSALERTS = function(msg)
     elseif cmd == "starter" or cmd == "restore" then
         DBagsAlertsState.starterSetup(cmd=="restore")
     elseif cmd == "unlock" or cmd == "lock" then
-        DB.locked = cmd == "lock"; layout()
+        DB.locked = cmd == "lock"; layout(); if DRU.totems then DRU.totems.update() end
         say(DB.locked and "locked." or "unlocked. Drag to move, scroll to resize.")
     elseif cmd == "macros" or cmd == "macro" then
         makeMacros()
     elseif cmd == "oldlook" or cmd == "newlook" then
         DB.lux = cmd == "newlook"
         layout()
-        say(DB.lux and "floating layout on. /pa oldlook to go back." or "previous layout on. /pa newlook for the floating one.")
+        say(DB.lux and "floating layout on. /bb oldlook to go back." or "previous layout on. /bb newlook for the floating one.")
+    elseif cmd == "next" and DRU.labSlash(rest) then
+        -- handled (only with the partner add-on loaded; without it this falls to the help list)
     elseif cmd == "test" then
         testUntil = GetTime() + 8; say("preview on.")
     elseif cmd == "scale" and tonumber(rest) then
@@ -6526,7 +8382,7 @@ SlashCmdList.DBAGSALERTS = function(msg)
     elseif cmd == "toggle" and rest ~= "" then
         local found = rest == "cooldowns" or rest == "swing"
         for _, a in ipairs(ALERTS) do if a.key == rest then found = a end end
-        if not found then say("no alert named %s. /pa list", rest) return end
+        if not found then say("no alert named %s. /bb list", rest) return end
         DB.off[rest] = not DB.off[rest] or nil; layout()
         say("%s is now %s.", rest, DB.off[rest] and "OFF" or "ON")
     elseif cmd == "list" then
@@ -6549,8 +8405,34 @@ SlashCmdList.DBAGSALERTS = function(msg)
         if DB.voice and not DRU.speak("voice on") then say("this game version has no text-to-speech.") end
     elseif cmd == "sound" then
         DB.sound = not DB.sound; say("danger sound %s.", DB.sound and "ON" or "OFF")
+    elseif cmd == "attack" then
+        DB.attackNag = not DB.attackNag; say("attack reminder %s.", DB.attackNag and "ON" or "OFF")
+        if DRU.attack then DRU.attack.update() end
+    elseif cmd == "totems" or cmd == "totem" then
+        if CLASS ~= "SHAMAN" or not DRU.totems then say("Totem bar: shamans only.")
+        elseif rest == "check" then DRU.totems.report()
+        else
+            DB.totemBar = not DB.totemBar; say("totem bar %s.", DB.totemBar and "ON" or "OFF")
+            DRU.totems.update()
+        end
     elseif cmd == "reset" then
         DBagsAlertsDB = nil; ReloadUI()
+    elseif cmd == "flurry" then
+        local fl = DBagsAlertsState.flurry
+        if fl and fl.report then fl.choose(); fl.report() else say("Flurry tracker: warriors and shamans only.") end
+    elseif cmd == "cdm" and (rest == "hide" or rest == "show") then
+        DB.cdmInvisible = (rest == "hide")
+        local inv = DBagsAlertsState.cdmInvisible
+        if inv and inv.Update then inv.Update() end
+        say(DB.cdmInvisible and "Blizzard's Cooldown Manager: invisible (Battle Buddy still reads it)." or "Blizzard's Cooldown Manager: shown.")
+    elseif cmd == "cdm" then
+        local reader = DBagsAlertsState.cdm
+        if reader and reader.Report then
+            if not InCombatLockdown() then DRU.cdmSetup() end
+            reader.Report(function(t) say("%s", t) end)
+            local auras = DBagsAlertsState.auras
+            if auras and auras.Report then auras.Report(function(t) say("%s", t) end) end
+        end
     elseif cmd == "food" then
         if DBagsAlertsState.foodUpdate then pcall(DBagsAlertsState.foodUpdate) end
         local d = DB.foodDebug
@@ -6589,14 +8471,18 @@ SlashCmdList.DBAGSALERTS = function(msg)
         say("%d spells known. Shield Block lasts %ss, Battle Shout %ss.", n, durationOf("Shield Block"), durationOf("Battle Shout"))
     else
         say("commands:")
-        say("  /pa unlock | lock  - move it")
-        say("  /pa test           - show all alerts for 8s")
-        say("  /pa scale 1.2      - size")
-        say("  /pa list | toggle <name> - turn alerts on/off")
-        say("  /pa sunder 2 | dump 70 | hp 35 - tune thresholds (warrior)")
-        say("  /pa tank | mana 20 - paladin: tank or damage setup, low mana %%")
-        say("  /pa sound          - sound on danger alerts")
-        say("  /pa voice          - say danger alerts out loud")
-        say("  /pa debug          - what the game lets addons read (try in combat)")
+        say("  /bb unlock | lock  - move it")
+        say("  /bb test           - show all alerts for 8s")
+        say("  /bb scale 1.2      - size")
+        say("  /bb list | toggle <name> - turn alerts on/off")
+        say("  /bb sunder 2 | dump 70 | hp 35 - tune thresholds (warrior)")
+        say("  /bb tank | mana 20 - paladin: tank or damage setup, low mana %%")
+        say("  /bb sound          - sound on danger alerts")
+        say("  /bb attack         - ATTACK! reminder when you are not auto-attacking")
+        say("  /bb totems         - shaman totem bar (red FAR = out of range)")
+        say("  /bb voice          - say danger alerts out loud")
+        say("  /bb debug          - what the game lets addons read (try in combat)")
+        say("  /bb cdm            - what the game's Cooldown Manager tracks")
+        if type(_G.BattleBuddyLab) == "table" then say("  /bb next bb | off | lab - who shows the next button") end
     end
 end

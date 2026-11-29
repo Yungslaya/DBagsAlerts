@@ -56,7 +56,7 @@ Only English has been tested in the game. The other languages are new: some wind
 
 - **/bbuddy** (or the old /dba) opens Settings. **/dba starter** shows the simple starting setup.
 - **/bbuddy news** shows what changed.
-- **/pa voice** turns voice alerts on or off. **/bbtrain** turns the trainer reminder on or off.
+- **/bb voice** turns voice alerts on or off. **/bbtrain** turns the trainer reminder on or off.
 - **/dbapet** pet controls. **/dbaparty** party tools.
 - **/dbadebug** turns on logging and copies a report if something breaks.
 
@@ -74,6 +74,7 @@ Four free addons with one shared look. Use one, or all four.
 
 ## What's new
 
+- **1.4.0:** Reads your buffs in a fight through the game's Cooldown Manager, adds an ATTACK! reminder, a Shaman totem bar, Forever-correct Shaman cues and macros, a Flurry tracker and a target arrow. Fully restart WoW after updating.
 - **1.3.1:** DoT tiles no longer go grey while the DoT is still on the mob, and the big DoT reminder stays quiet on dying open-world mobs. Type `/reload` after updating.
 - **1.3.0:** New look for the settings windows, pet bars that match your own bars, and a What's new window after updates. Fully restart WoW after updating.
 - **1.2.5:** The big DoT alert only reminds you to reapply DoTs already on the target, from their last 30%. Type `/reload` after updating.
@@ -121,14 +122,14 @@ Combat coverage: Protection Warrior; Protection Paladin with basic Retribution d
 - Target frame with cast bar. Right-click it for the normal menu.
 - Aggro dot over every mob in a fight: green = it's on you, yellow = about to lose it, red = it's not hitting you.
 - EAT button (Well Fed +5% XP), weapon stone button (Warrior, Paladin), cursor ring.
-- Makes your macros in game: `/pa macros`.
+- Makes your macros in game: `/bb macros`.
 
 ### Commands
 
-- `/pa` or `/dba` - settings
-- `/pa macros` - make the macros
-- `/pa unlock` - move it
-- `/pa food` - why the EAT button is or isn't showing
+- `/bb` or `/dba` - settings
+- `/bb macros` - make the macros
+- `/bb unlock` - move it
+- `/bb food` - why the EAT button is or isn't showing
 - `/dbapet` - pet frame and controls (including Hunter pet support; no Hunter rotation)
 - `/dbafollow` - follow name, key and movable status
 - `/dbagroup` - group distance warning and pause key
