@@ -95,14 +95,16 @@ word:SetTextColor(1, 0.82, 0.2)
 local placedOn
 local function place()
     local hud = BattleBuddyHUD
-    local spot = hud and hud.GetSpot and hud.GetSpot("next")
+    local own = hud and hud.GetSpot and hud.GetSpot("flurry")      -- the Suite layout has a spot just for this
+    local spot = own or (hud and hud.GetSpot and hud.GetSpot("next"))
     local anchor = spot or DBagsAlertsState.main
     if not anchor or anchor == placedOn then return end
     placedOn = anchor
     f:SetParent(anchor:GetParent() or UIParent)
     f:SetFrameStrata("MEDIUM")
     f:ClearAllPoints()
-    if spot then f:SetPoint("RIGHT", spot, "LEFT", -8, 0)
+    if own then f:SetPoint("CENTER", own, "CENTER", 0, 0)
+    elseif spot then f:SetPoint("RIGHT", spot, "LEFT", -8, 0)
     else f:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -8, -8) end
 end
 

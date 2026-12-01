@@ -83,6 +83,7 @@ local DEFAULTS = {
     characterRingHeight = -45,
     cursorCombat = false,
     buffNag = true,      -- missing Battle Shout reminder, also out of combat
+    softBuffs = true,    -- missing upkeep buffs: small and dim until you target an enemy or a fight starts
     stanceNag = false,    -- flashing "DEFENSIVE" in combat when you are in another stance
     foodNag = false,      -- "EAT" button when Well Fed (+5% XP in Forever) is missing and you carry food
     stoneNag = false,     -- weapon stone button when your main hand has no stone on it
@@ -112,6 +113,12 @@ local DEFAULTS = {
     totemBarY = 0,
     totemBarSize = 1,
     totemBarAlpha = 1,
+    trinkets = true,     -- your trinkets with a Use: gold = ready, dark with seconds = cooling down
+    trinketSound = false, -- ...and a soft sound when one comes back in a fight
+    trinketX = 0,        -- they sit under the HUD; these move them from there. Size and opacity
+    trinketY = 0,
+    trinketSize = 1,
+    trinketAlpha = 1,
 }
 
 function DRU.partScale(key)
@@ -119,17 +126,25 @@ function DRU.partScale(key)
     if not db or not db.customSizes then return 1 end
     return math.max(0.6, math.min(2, tonumber(db.partSizes and db.partSizes[key]) or 1))
 end
+-- Where a piece was moved to is kept per layout: the Suite layout has its own set ("suite_" in front), so a
+-- place tuned for the floating HUD never drags a piece out of the suite block, and the other way round.
+-- Sizes are shared. Without the partner add-on this is always the plain key.
+function DRU.pk(key)
+    if DRU.suiteOn and DRU.suiteOn() then return "suite_" .. key end
+    return key
+end
 -- Geometry is separate from font/icon scale and from the shared HUD anchor.
 function DRU.targetGeometry(defaultWidth, defaultHeight)
     if not DB or not DB.customSizes then return defaultWidth, defaultHeight, 0, 0 end
-    return math.max(120, math.min(600, tonumber(DB.targetWidth) or defaultWidth)),
-        math.max(3, math.min(80, tonumber(DB.targetHeight) or defaultHeight)),
-        math.max(-800, math.min(800, tonumber(DB.targetX) or 0)),
-        math.max(-600, math.min(600, tonumber(DB.targetY) or 0))
+    return math.max(120, math.min(600, tonumber(DB[DRU.pk("targetWidth")]) or defaultWidth)),
+        math.max(3, math.min(80, tonumber(DB[DRU.pk("targetHeight")]) or defaultHeight)),
+        math.max(-800, math.min(800, tonumber(DB[DRU.pk("targetX")]) or 0)),
+        math.max(-600, math.min(600, tonumber(DB[DRU.pk("targetY")]) or 0))
 end
 function DRU.geometry(key, width, height)
     local db=DB or DBagsAlertsDB
-    local g=db and db.customSizes and db.geometry and db.geometry[key]
+    local all=db and db.customSizes and db[DRU.pk("geometry")]
+    local g=type(all)=="table" and all[key]
     if type(g)~="table" then return width,height,0,0 end
     return width and math.max(120,math.min(600,tonumber(g.width) or width)),
         height and math.max(3,math.min(80,tonumber(g.height) or height)),
@@ -1024,6 +1039,16 @@ DRU.warDps = function()
     return dps and not DBagsAlertsState.tankSetup() and true or false
 end
 DRU.tankOnly = function(st) need(st, not DRU.warDps()) end   -- (no new top-level local: 200 limit)
+-- Arms (Mortal Strike, or Sweeping Strikes without Bloodthirst) lives in Battle Stance: Overpower,
+-- Sweeping Strikes and Rend need it (Icy Veins / Wowhead Forever Arms guides). Fury lives in Berserker.
+DRU.warArms = function()
+    return CLASS == "WARRIOR" and (spell["Mortal Strike"] or (spell["Sweeping Strikes"] and not spell["Bloodthirst"])) and true or false
+end
+-- the stance the damage macros go back to
+DRU.dpsStance = function()
+    if spell["Berserker Stance"] and not DRU.warArms() then return "Berserker Stance" end
+    return "Battle Stance"
+end
 
 local WARRIOR_ALERTS = {
     -- DANGER ROW
@@ -2715,7 +2740,8 @@ main:SetScript("OnDragStart", function(self) if not DB.locked then self:StartMov
 main:SetScript("OnDragStop", function(self)
     self:StopMovingOrSizing()
     local p, _, rp, x, y = self:GetPoint()
-    DB.point = { p, rp, x, y }
+    -- the Suite layout keeps its own place, so turning it off puts the HUD back where it was
+    if not (DRU.suiteMoved and DRU.suiteMoved(p, rp, x, y)) then DB.point = { p, rp, x, y } end
     if DBagsAlertsState.placeClickers then DBagsAlertsState.placeClickers() end
 end)
 main.bg = main:CreateTexture(nil, "BACKGROUND")
@@ -3231,7 +3257,7 @@ local function layoutStack()
         end
     end
     local base = main:GetFrameLevel() + 5
-    if DRU.labPlace then DRU.labPlace(pos, 1, 0, 0) end
+    if DRU.partnerPlace then DRU.partnerPlace(pos, 1, 0, 0) end
     for spot, keys in pairs(sp) do
         local p = pos[spot]
         for i, key in ipairs(keys) do
@@ -3298,10 +3324,11 @@ local function layout()
     DRU.caster = CLASS == "WARLOCK" or CLASS == "PRIEST" or CLASS == "MAGE" or (CLASS == "DRUID" and ctx.form ~= "bear" and ctx.form ~= "cat")
     DRU.lux = DB.lux ~= false and DB.stack ~= false and SPOT[CLASS] ~= nil
     for _, a in ipairs(ALERTS) do if not a.root then makeSlot(a) end end
-    if DRU.labPlace then DRU.labPlace(nil) end
+    if DRU.partnerPlace then DRU.partnerPlace(nil) end
     if DRU.lux and DRU.layoutCaster then
         DRU.layoutCaster()
-        if DRU.labApply then DRU.labApply() end
+        if DRU.suiteLayout then DRU.suiteLayout() end   -- the partner's layout file: the group around the partner's button
+        if DRU.partnerApply then DRU.partnerApply() end
         return
     end
     if DRU.hideCaster then DRU.hideCaster() end
@@ -3417,7 +3444,7 @@ local function layout()
     main:EnableMouseWheel(not DB.locked)
     main.bg:SetShown(not DB.locked)
     if DBagsAlertsState.placeClickers then DBagsAlertsState.placeClickers() end   -- right-click menus follow
-    if DRU.labApply then DRU.labApply() end
+    if DRU.partnerApply then DRU.partnerApply() end
 end
 
     -- Between-pull cues: out of combat the HUD is dimmed, so these ignore that and show a word.
@@ -4237,7 +4264,8 @@ local function update()
                 a.gA = a.gA or {}
                 if st.ok then
                     setIcon(a, name, label)
-                    if a.rootA ~= 1 then a.rootA = 1; a.root:SetAlpha(1) end
+                    local want = DRU.softCue(a.key) and 0.45 or 1      -- upkeep with no enemy: soft
+                    if a.rootA ~= want then a.rootA = want; a.root:SetAlpha(want) end
                     for i = 1, 4 do
                         if st[i] then safeAlpha(a.gates[i], st[i]); a.gA[i] = nil
                         elseif a.gA[i] ~= 1 then a.gA[i] = 1; a.gates[i]:SetAlpha(1) end
@@ -4326,7 +4354,7 @@ local function update()
         ring.count:SetText((e and e >= 2) and tostring(e) or "")
         if hard then ring.count:SetTextColor(1, 0.6, 0.25) else ring.count:SetTextColor(1, 1, 1) end
     end
-    main:SetAlpha((ctx.combat or ctx.hostile or testing or not DB.locked) and 1 or 0.45)
+    main:SetAlpha(((ctx.combat or ctx.hostile or testing or not DB.locked) and 1 or 0.45) * (DRU.suiteAlpha and DRU.suiteAlpha() or 1))
 end
 
 ---------------------------------------------------------------------------
@@ -4789,7 +4817,7 @@ do   -- Shared floating HUD: class/form-specific timers, no enclosing panel.
         ["Corruption"] = 0.1, ["Immolate"] = 0.1, ["Siphon Life"] = 0.1,
         ["Faerie Fire"] = 0.1, ["Faerie Fire (Feral)"] = 0.1 }
     local function setRefreshGlow(f, want)
-        want = want and DB.glow ~= false or false
+        want = want and DB.glow ~= false and not rawget(f, "quiet") or false   -- quiet: the Suite layout says the partner add-on asks for this one
         if f.refreshWanted == want then return end
         f.refreshWanted = want
         if want then f.refreshGlow:Show(); f.refreshPulse:Play()
@@ -4972,6 +5000,7 @@ do   -- Shared floating HUD: class/form-specific timers, no enclosing panel.
         if real == "on" then return nil, length, nil, true end   -- it's on; time unknown
         return nil, length
     end
+    DRU.dotLeft = dotLeft            -- the Suite layout's Keep up row reads the same timers
     DRU.hideCaster = function()
         deck:Hide()
         for _, f in ipairs(dots) do f:Hide() end
@@ -5015,7 +5044,7 @@ do   -- Shared floating HUD: class/form-specific timers, no enclosing panel.
         local _,_,cueX,cueY=DRU.geometry("alerts")
         local pos = { next = {PAD - NEXT * alertScale - 10, -actionTop, NEXT}, danger = {width + 2, -actionTop, 28},
                       extra = {width + 2, -actionTop - 34 * alertScale, 28}, buff = {width + 2, -actionTop - 68 * alertScale, 28} }
-        if DRU.labPlace then DRU.labPlace(pos, alertScale, cueX, cueY) end
+        if DRU.partnerPlace then DRU.partnerPlace(pos, alertScale, cueX, cueY) end
         local byKey = {}
         for _, a in ipairs(ALERTS) do
             a.root:Hide(); a.root:SetScale(alertScale); a.inSpot = false; byKey[a.key] = a
@@ -5247,7 +5276,7 @@ do   -- Shared floating HUD: class/form-specific timers, no enclosing panel.
         local now = GetTime()
         if now >= shardAt then
             shardAt = now + 0.5
-            if CLASS == "WARLOCK" and spell["Drain Soul"] then shardText:SetFormattedText("Shards %d/%d", DRU.bags(), DB.shardGoal or 5)
+            if CLASS == "WARLOCK" and spell["Drain Soul"] and not (DBagsAlertsState.suite and DBagsAlertsState.suite.on) then shardText:SetFormattedText("Shards %d/%d", DRU.bags(), DB.shardGoal or 5)
             else shardText:SetText("") end
         end
         -- The unit frame shows every target; combat helpers still require an enemy.
@@ -5490,7 +5519,7 @@ do   -- missing buff reminder (own block: Lua's 200 top-level locals limit)
                 else f:SetPoint("TOPRIGHT", main, "TOPLEFT", (-10+x)/scale, y/scale) end
             end
             if not cfg or not DB or DB.buffNag == false or not spell[cfg.buff] or UnitIsDeadOrGhost("player") or IsMounted()
-               or (IsResting() and not ctx.combat) then
+               or (IsResting() and not ctx.combat) or (DRU.suiteQuiet and DRU.suiteQuiet(cfg.buff)) then
                 f:Hide(); shownKey = nil return
             end
             if buffLeft() > 10 then f:Hide(); shownKey = nil return end
@@ -5505,6 +5534,13 @@ do   -- missing buff reminder (own block: Lua's 200 top-level locals limit)
                 f.text:SetText(show == cfg.helper and "BLOODRAGE" or "SHOUT")
             end
             f.gold:SetShown(classic())
+            -- no enemy targeted and no fight: soft (dim, no pulse); else loud
+            local soft = DRU.softCue(nil)
+            f:SetAlpha(soft and 0.45 or 1)
+            if soft ~= f.soft then                 -- the pulse stops while soft, comes back when loud
+                f.soft = soft
+                if soft then ga:Stop() else ga:Play() end
+            end
             f:Show()
         end
         local t = 0
@@ -5565,6 +5601,7 @@ do   -- stance reminder (own block: Lua's 200 top-level locals limit)
     DBagsAlertsState.inDefensive = inDefensive
     -- Fury (Icy Veins Forever): stay in Berserker; Battle only for a quick Overpower.
     local function wanted()
+        if DRU.warDps() and DRU.warArms() then return "Battle Stance", "BATTLE", 3 end      -- Arms: Battle Stance
         if DRU.warDps() and spell["Berserker Stance"] then return "Berserker Stance", "BERSERKER", 3 end
         if DRU.warDps() then return nil end
         return "Defensive Stance", "DEFENSIVE", 2
@@ -5582,6 +5619,7 @@ do   -- stance reminder (own block: Lua's 200 top-level locals limit)
                          and not UnitIsDeadOrGhost("player")
             local stance, word, grace
             if want then stance, word, grace = wanted() end
+            if stance and DRU.suiteQuiet and DRU.suiteQuiet(stance) then stance = nil end   -- the partner shows the stance button
             local def = stance and inStance(stance)
             if stance and def == false then
                 offSince = offSince or GetTime()
@@ -6114,26 +6152,28 @@ end   -- cursor ring
 
 do   -- next-button partner (own block: Lua's 200 top-level locals limit)
     -- A partner add-on (not released) can show the next button to press. With both
-    -- loaded, two next buttons flash side by side. DB.labMode picks who shows it:
-    --   "bb"  = Battle Buddy (the default, nothing changes)
-    --   "off" = Battle Buddy hides its next + extra cues, Lab keeps its own place
-    --   "lab" = same, and Lab draws its icons in Battle Buddy's own spots
-    -- The cues only hide while Lab really has a button list for this character.
-    -- Danger, buff reminders, bars and party tools never change. Without Lab loaded
-    -- nothing here does anything and no setting is shown.
-    local MODES = { bb = "Battle Buddy", off = "Off", lab = "Lab" }
-    local ORDER = { bb = "off", off = "lab", lab = "bb" }
+    -- loaded, two next buttons flash side by side. One setting, "Suite layout: On / Off"
+    -- (saved as DB.suiteMode), picks who shows it:
+    --   "bb"  = Off: Battle Buddy shows its own cues (the default, nothing changes)
+    --   "suite" = On: Battle Buddy hides its next + extra cues and the partner draws its
+    --           icons in Battle Buddy's own spots. With a partner that knows the whole
+    --           group (the partner's layout file) every piece is placed around the partner's button.
+    --   "off" = an older saved choice; it counts as On.
+    -- The cues only hide while the partner really has a button list for this character.
+    -- Without the partner loaded nothing here does anything and no setting is shown.
+    local MODES = { bb = "Off", suite = "On" }
     local spots, sizes, trims, listeners = {}, {}, {}, {}
     local hiding = false
     local function partner()
-        local lab = _G.BattleBuddyLab
-        return type(lab) == "table" and lab or nil
+        local p = DBagsAlertsState.partner     -- the partner puts itself here when it loads
+        return type(p) == "table" and p or nil
     end
     local function mode()
-        return DB and MODES[DB.labMode] and DB.labMode or "bb"
+        local saved = DB and DB.suiteMode
+        return (saved == "suite" or saved == "off") and "suite" or "bb"
     end
     -- Called by the layouts. pos = the layout's spot table ({x, y, size} each); nil = no spots.
-    DRU.labPlace = function(pos, scale, dx, dy)
+    DRU.partnerPlace = function(pos, scale, dx, dy)
         wipe(sizes)
         if not pos or not partner() then return end
         for _, name in ipairs({ "next", "extra" }) do
@@ -6151,13 +6191,15 @@ do   -- next-button partner (own block: Lua's 200 top-level locals limit)
     end
     -- Hide or bring back the next + extra cues. Plain show/hide of our own frames, so it
     -- is fine in combat too. Eat / drink style reminders that share the extra spot stay.
-    DRU.labApply = function()
-        local lab = partner()
+    DRU.partnerApply = function()
+        local p = partner()
         local hide = false
-        if lab and mode() ~= "bb" and type(lab.IsDriving) == "function" then hide = lab.IsDriving() and true or false end
+        if p and mode() ~= "bb" and type(p.IsDriving) == "function" then hide = p.IsDriving() and true or false end
         hiding = hide
         local sp = SPOT[CLASS]
-        if sp and ALERTS then
+        if DRU.suiteApply and DRU.suiteApply(hide) then
+            -- the Suite layout hides cue by cue: only what the partner really shows
+        elseif sp and ALERTS then
             local byKey = {}
             for _, a in ipairs(ALERTS) do byKey[a.key] = a end
             for _, keys in ipairs({ sp.next, sp.extra }) do
@@ -6165,9 +6207,9 @@ do   -- next-button partner (own block: Lua's 200 top-level locals limit)
                     local a = byKey[key]
                     if a and a.root and key ~= "lowmana" and not DRU.REST_CUES[key] then
                         if hide then
-                            if a.inSpot ~= false then a.labHid = true; a.inSpot = false; a.root:Hide() end
-                        elseif a.labHid then
-                            a.labHid = nil; a.inSpot = true
+                            if a.inSpot ~= false then a.partnerHid = true; a.inSpot = false; a.root:Hide() end
+                        elseif a.partnerHid then
+                            a.partnerHid = nil; a.inSpot = true
                             if not DB.off[key] then a.root:Show() end
                         end
                     end
@@ -6177,38 +6219,60 @@ do   -- next-button partner (own block: Lua's 200 top-level locals limit)
         for i = 1, #listeners do pcall(listeners[i]) end
     end
     local function setMode(new)
+        if new == "off" then new = "suite" end    -- the older third choice
         if not DB or not MODES[new] then return false end
-        DB.labMode = new
-        DRU.labApply()
+        DB.suiteMode = new
+        layout()                                  -- the two looks place things differently (waits out a fight)
+        DRU.partnerApply()
         local window = DBagsAlertsState.settingsFrame
-        local b = window and window.controls and window.controls.labMode
-        if b then b:SetText("Next button: " .. MODES[new]) end
+        local b = window and window.controls and window.controls.suiteMode
+        if b then b:SetText("Suite layout: " .. MODES[new]) end
         return true
     end
-    DRU.labLabel = function() return "Next button: " .. MODES[mode()] end
-    DRU.labCycle = function() setMode(ORDER[mode()]) end
-    -- /bb next [bb | off | lab]. Returns false when Lab is not loaded (the caller shows help).
-    DRU.labSlash = function(rest)
+    DRU.suiteLabel = function() return "Suite layout: " .. MODES[mode()] end
+    DRU.suiteCycle = function() setMode(mode() == "bb" and "suite" or "bb") end
+    -- /bb suite [on | off | test]. Returns false when the partner is not loaded (the caller shows help).
+    -- The older /bb next bb | off still works.
+    DRU.suiteSlash = function(rest, cmd)
         if not partner() then return false end
-        if rest == "battle buddy" or rest == "buddy" or rest == "on" then rest = "bb" end
-        if rest ~= "" and not setMode(rest) then say("Use /bb next bb, off or lab.") return true end
-        say("%s.", DRU.labLabel())
+        if cmd == "next" then
+            if rest == "battle buddy" or rest == "buddy" or rest == "bb" then rest = "off"
+            elseif rest == "off" then rest = "on" end
+        end
+        if rest == "test" then
+            if not (DRU.suiteTest and DRU.suiteTest()) then say("Turn it on first: /bb suite on.") end
+            return true
+        end
+        if rest == "on" then setMode("suite")
+        elseif rest == "off" then setMode("bb")
+        elseif rest ~= "" then say("Use /bb suite on, off or test.") return true end
+        say("%s.", DRU.suiteLabel())
         return true
     end
 
     -- The small public table the partner addon talks to.
     BattleBuddyHUD = {
-        -- "bb", "off" or "lab": the saved choice
+        -- "bb" (Suite layout off) or "suite" (on)
         GetMode = mode,
         SetMode = setMode,
         -- true while Battle Buddy's next + extra cues are hidden
         IsHiding = function() return hiding end,
         -- "next" or "extra" -> frame, icon size. Nothing when this layout has no such spot.
         -- The frame sits exactly on the spot and moves and scales with the HUD.
+        -- With the Suite layout up there are more: "now" ("next" is the same spot), "danger",
+        -- "kick", "totem", "switches", "flurry".
         GetSpot = function(name)
+            if DRU.suiteSpot then
+                local g, size = DRU.suiteSpot(name)
+                if g then return g, size end
+            end
             local f = spots[name]
             if f and sizes[name] then return f, sizes[name] end
         end,
+        -- true while the Suite layout is up: every partner piece has a spot of its own
+        Suite = function() return (DRU.suiteOn and DRU.suiteOn()) and true or false end,
+        -- true while /bb suite test lights every piece
+        SuiteTesting = function() return (DRU.suiteTesting and DRU.suiteTesting()) and true or false end,
         -- Draw this HUD's icon frame (black line, colored edge, gold border) on a partner frame.
         Dress = function(frame)
             local t = trims[frame]
@@ -6234,7 +6298,38 @@ do   -- next-button partner (own block: Lua's 200 top-level locals limit)
         -- fn() runs after every layout and every mode change
         OnChange = function(fn) if type(fn) == "function" then listeners[#listeners + 1] = fn end end,
         -- the partner says: my state changed (turned on or off, new spec)
-        Refresh = function() if DB then DRU.labApply() end end,
+        Refresh = function() if DB then DRU.partnerApply() end end,
+    }
+    -- What the partner's layout file needs from this file (it cannot have new locals here: the 200 limit).
+    DBagsAlertsState.suiteHooks = {
+        main = main, spots = SPOT, spell = spell, say = say, layout = layout, setLevels = setLevels,
+        styleText = styleText, addBorder = addBorder, colorBorder = colorBorder, font = FONT, media = MEDIA,
+        barTex = BAR_TEX, partner = partner, mode = mode,
+        -- a Seal or Blessing is timed under its group ("SEAL"), not under its own name
+        buffLeft = function(name) return timeLeft(GROUP_OF[name] or name) end,
+        durationOf = durationOf,
+        secret = secret, plain = plain,
+        class = function() return CLASS end,
+        cds = function() return CD_SPELLS end,
+        timed = function(name) return GROUP_OF[name] ~= nil end,      -- a buff / shout this file times itself
+        alerts = function() return ALERTS end,
+        notify = function() for i = 1, #listeners do pcall(listeners[i]) end end,
+        test = function(seconds) testUntil = GetTime() + seconds end,
+        -- Sunder Armor on your target: stacks and seconds left, the same numbers the Sunder cue uses
+        sunder = function()
+            local d = durationOf("Sunder Armor")
+            local s = sunder[targetKey()]
+            local on = s and GetTime() - s.last < d
+            local n, left = on and s.n or 0, on and d - (GetTime() - s.last) or nil
+            local real, aura = targetDebuff("Sunder Armor")
+            if real == "off" then return 0, nil end
+            if real == "on" then
+                n = plain(aura.applications, n) or n
+                local exp = plain(aura.expirationTime, nil)
+                if exp and exp > 0 then left = exp - GetTime() end
+            end
+            return n, left
+        end,
     }
 end   -- next-button partner
 
@@ -6537,7 +6632,11 @@ DRU.attackBuild = function()
         local scale = (tonumber(DB.scale) or 1) * pick(DB.attackBigSize, 0.5, 3, 1)
         f:SetScale(scale)
         f:ClearAllPoints()
-        f:SetPoint("CENTER", UIParent, "CENTER", pick(DB.attackBigX, -1000, 1000, 0) / scale, pick(DB.attackBigY, -600, 600, 250) / scale)
+        local sx, sy = pick(DB.attackBigX, -1000, 1000, 0), pick(DB.attackBigY, -600, 600, 250)
+        -- the Suite layout: far above the partner's button, moving with the group
+        if not (DRU.suiteAnchor and DRU.suiteAnchor(f, "attack", scale, sx, sy - 250)) then
+            f:SetPoint("CENTER", UIParent, "CENTER", sx / scale, sy / scale)
+        end
         f:SetAlpha(pick(DB.attackBigAlpha, 0.2, 1, 1))
     end
     local function hide()
@@ -6555,6 +6654,7 @@ DRU.attackBuild = function()
         if on then
             A.apply(); setIcon()
             for i = 1, 4 do f.gates[i]:SetAlpha(1) end
+            -- (the Suite layout keeps it in its block: shown, not dragged)
             f.word:SetText("DRAG ME")
             f:Show(); f.pulse:Play()
         else
@@ -6568,7 +6668,8 @@ DRU.attackBuild = function()
         local x, y = self:GetCenter()
         local midX, midY = UIParent:GetCenter()
         local mine, screen = self:GetEffectiveScale(), UIParent:GetEffectiveScale()
-        if x and y and midX and midY and mine and screen and screen > 0 then
+        if DRU.suiteDrop and DRU.suiteDrop(self) then      -- the Suite layout keeps its own place for it
+        elseif x and y and midX and midY and mine and screen and screen > 0 then
             DB.attackBigX = math.floor(x * mine / screen - midX + 0.5)
             DB.attackBigY = math.floor(y * mine / screen - midY + 0.5)
         end
@@ -6763,6 +6864,7 @@ DRU.totemBuild = function()
         ["Sentry Totem"] = { slot = 4, id = 6495, cast = { 6495 } },
     }
     T.INFO = INFO
+    T.elementIcon, T.order = ELEMENT_ICON, ORDER
     local RECALL, CALL = "Totemic Recall", "Totemic Call"
 
     local function tr(s)
@@ -7016,6 +7118,10 @@ DRU.totemBuild = function()
     -- Where the bar goes by default: right under the HUD's bars (and under the EAT / DRINK row
     -- when one is up), in the middle. Returned from the HUD's top left corner, in HUD units.
     local function home()
+        if DRU.suiteHome then                  -- the Suite layout: the bar is the start of the Keep up row
+            local sx, sy, sk = DRU.suiteHome("totems")
+            if sx then return sx, sy, sk end
+        end
         local hud = DBagsAlertsState.main
         local rows = 0
         for _, r in ipairs(DRU.restRows or {}) do
@@ -7029,16 +7135,18 @@ DRU.totemBuild = function()
         local tall = hud and tonumber((hud:GetHeight())) or 0
         return wide / 2, tall + 4 + rows * 30
     end
+    T.home = home                           -- the trinket icons sit on the same line
     function T.apply()
         if not DB then return end
+        if DRU.suiteHold and DRU.suiteHold("totems") then return end   -- the Suite layout placed it; never moved in a fight
         if DB.totemBarAt ~= 2 then         -- the first version sat left of the character: back under the HUD
-            DB.totemBarAt, DB.totemBarX, DB.totemBarY = 2, 0, 0
+            DB.totemBarAt, DB[DRU.pk("totemBarX")], DB[DRU.pk("totemBarY")] = 2, 0, 0
         end
         local hud = DBagsAlertsState.main
         local all = tonumber(DB.scale) or 1
-        local scale = all * pick(DB.totemBarSize, 0.5, 3, 1)
-        local x, y = pick(DB.totemBarX, -1000, 1000, 0), pick(DB.totemBarY, -600, 600, 0)
-        local ax, ay = home()
+        local x, y = pick(DB[DRU.pk("totemBarX")], -1000, 1000, 0), pick(DB[DRU.pk("totemBarY")], -600, 600, 0)
+        local ax, ay, fit = home()             -- fit: the Suite layout draws the bar at its block's icon size
+        local scale = all * pick(DB.totemBarSize, 0.5, 3, 1) * (fit or 1)
         T.ax, T.ay, T.all = ax, ay, all
         f:SetScale(scale)
         f:ClearAllPoints()
@@ -7061,8 +7169,8 @@ DRU.totemBuild = function()
             local ax, ay = home()
             local all = tonumber(DB.scale) or 1
             -- saved as the distance from the home spot, in screen pixels
-            DB.totemBarX = math.floor(x * mine / screen - left * theirs / screen - ax * all + 0.5)
-            DB.totemBarY = math.floor(top * mine / screen - hudTop * theirs / screen + ay * all + 0.5)
+            DB[DRU.pk("totemBarX")] = math.floor(x * mine / screen - left * theirs / screen - ax * all + 0.5)
+            DB[DRU.pk("totemBarY")] = math.floor(top * mine / screen - hudTop * theirs / screen + ay * all + 0.5)
         end
         T.apply()
         if T.moved then T.moved() end
@@ -7233,6 +7341,8 @@ DRU.totemBuild = function()
         if mine and T.stale and now >= T.learnAt then learn(now) end
         local any, far = false, 0
         local debug = debugOn()
+        -- the Suite layout: a slot the game plainly says is empty stays as a dark square (the partner's layout file draws it)
+        local row = mine and DRU.suiteHome and DRU.suiteHome("totems") and true or false
         for i, slot in ipairs(ORDER) do
             local b = f.buttons[i]
             local game = mine and read(slot, now) or "off"
@@ -7268,6 +7378,9 @@ DRU.totemBuild = function()
                 paint(b, "plain")
                 setText(b.time, tr(ELEMENT[slot])); b.time:SetTextColor(1, 0.82, 0)
                 b:Show()
+            elseif row and T.slots[slot] == nil and (game == "plain" or game == "hidden") then
+                b.state = nil; b.shownIcon = nil
+                b.cd:Hide(); b.gate:SetAlpha(0); b:Show()
             else
                 b.state = nil; b.shownIcon = nil
                 b.cd:Hide(); b:Hide()
@@ -7283,7 +7396,7 @@ DRU.totemBuild = function()
                 end
             end
         end
-        if any or preview then
+        if any or preview or row then
             local ax, ay = home()
             if f.up ~= true or ax ~= T.ax or ay ~= T.ay or (tonumber(DB.scale) or 1) ~= T.all then T.apply() end
             if f.up ~= true then f.up = true; f:Show() end
@@ -7291,8 +7404,10 @@ DRU.totemBuild = function()
             f.up = false; f:Hide()
         end
         f:SetScript("OnUpdate", any and tick or nil)
-        -- the loud warning: in a fight, far for 1.5 s, shown for a few seconds, not again for 10
-        if far > 0 and DB.totemFar ~= false and InCombatLockdown() and not T.placing then
+        -- the loud warning: in a fight, far for 1.5 s, shown for a few seconds, not again for 10.
+        -- A fight = in combat AND a live enemy targeted: a short "in combat" blip while you run past
+        -- something (no target) is no reason to shout about totems you left behind.
+        if far > 0 and DB.totemFar ~= false and InCombatLockdown() and ctx.hostile == true and not T.placing then
             T.farSince = T.farSince or now
             local t = now - T.farSince
             if not T.warn and t >= FAR_WAIT and t < FAR_WAIT + WARN_SHOWN and now >= T.nextWarn then
@@ -7418,6 +7533,583 @@ DRU.totemBuild = function()
     end)
 end
 DRU.totemBuild(); DRU.totemBuild = nil
+
+---------------------------------------------------------------------------
+-- Trinket icons (every class). Your two trinket slots as big icons, but only a trinket with a
+-- Use. Gold edge and glow = ready to press. Dark with a sweep and big seconds = cooling down
+-- (its own cooldown, the 30 s lock after you put it on, or a lock from your other trinket).
+--
+-- In a fight the game may hide item cooldowns, ids and icons from add-ons. So:
+--   * WHAT is in each slot (item, its Use spell, icon, cooldown length) is read out of combat
+--     and saved. Trinkets cannot be swapped in a fight, so it stays true.
+--   * A plain cooldown answer from the game always wins.
+--   * A hidden one is never compared. Your own cast of the trinket's Use spell (the cast's
+--     spell id stays plain) starts our own timer, and the game's hidden cooldown is handed
+--     straight to the sweep so the game still draws the truth.
+--   * No icon known = that icon is not shown. Never a "?".
+-- DISPLAY ONLY: it never uses a trinket. Facts: TRINKET-RESEARCH.md.
+-- (Built inside a function: the main file is at Lua's limit of 200 locals.)
+---------------------------------------------------------------------------
+DRU.trinketBuild = function()
+    local K = { slots = {}, placing = false, stale = true, learnAt = 0 }
+    DBagsAlertsState.trinkets = K
+    DRU.trinkets = K
+    local SLOTS = { 13, 14 }                -- the two trinket slots
+    local SIZE, GAP = 46, 6                 -- as big as the totem bar and the HUD's top row icons
+    local EQUIP_LOCK, DOUBT = 30, 30        -- seconds: the lock after putting one on; "not sure" time
+    local PREVIEW = "Interface\\Icons\\INV_Jewelry_Talisman_07"    -- Settings preview only
+
+    local function pick(value, lo, hi, default)
+        return math.max(lo, math.min(hi, tonumber(value) or default))
+    end
+    local function num(v)                   -- a plain number, or nil
+        if secret(v) or type(v) ~= "number" then return nil end
+        return v
+    end
+    local function debugOn()
+        local c = DB and DB.debugLog
+        return type(c) == "table" and c.enabled == true
+    end
+    local function log(fmt, ...)
+        if not debugOn() then return end
+        local c = DB.debugLog
+        c.events = c.events or {}
+        while #c.events >= 60 do table.remove(c.events, 1) end
+        c.events[#c.events + 1] = string.format("%.1f trinket " .. fmt, GetTime(), ...)
+    end
+    local function who()                    -- saved facts belong to one character
+        local ok, name = pcall(UnitName, "player")
+        if ok and not secret(name) and type(name) == "string" then return name end
+        return "?"
+    end
+
+    -- "use" + the Use spell's id, "none" (a passive trinket), or nil when the game will not say yet
+    local function itemUse(id)
+        local get = (C_Item and C_Item.GetItemSpell) or GetItemSpell
+        if not get then return nil end
+        local ok, name, sid = pcall(get, id)
+        if not ok or secret(name) or secret(sid) then return nil end
+        if name == nil then
+            local cached = C_Item and C_Item.IsItemDataCachedByID
+            if cached then                  -- an item the game has not loaded yet also answers nothing
+                local okC, yes = pcall(cached, id)
+                if okC and not secret(yes) and yes == false then
+                    if C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, id) end
+                    return nil
+                end
+            end
+            return "none"
+        end
+        return "use", num(sid)
+    end
+    -- "(2 Min Cooldown)" in the trinket's own text -> seconds (English game text only)
+    local function tipLen(slot, id)
+        local I = C_TooltipInfo
+        if not I then return nil end
+        local ok, data
+        if I.GetInventoryItem then ok, data = pcall(I.GetInventoryItem, "player", slot) end
+        if not (ok and not secret(data) and type(data) == "table") and I.GetItemByID then
+            ok, data = pcall(I.GetItemByID, id)
+        end
+        if not ok or secret(data) or type(data) ~= "table" or sectable(data) then return nil end
+        if secret(data.lines) or type(data.lines) ~= "table" then return nil end
+        for _, line in ipairs(data.lines) do
+            local t = line.leftText
+            if not secret(t) and type(t) == "string" then
+                local part = t:lower():match("%(([^()]-)cooldown%)")
+                if part then
+                    local total = 0
+                    for n, unit in part:gmatch("(%d+%.?%d*)%s*(%a+)") do
+                        n = tonumber(n) or 0
+                        if unit:find("^hour") or unit:find("^hr") then total = total + n * 3600
+                        elseif unit:find("^min") then total = total + n * 60
+                        elseif unit:find("^sec") then total = total + n end
+                    end
+                    if total >= 2 then return total end
+                end
+            end
+        end
+        return nil
+    end
+    -- how long this trinket's own cooldown is: seen in the game, its text, the spell, or saved
+    local function length(rec)
+        local seen = DB and DB.trinketLen and DB.trinketLen[rec.id]
+        return num(seen) or rec.tip or rec.base or rec.len or nil
+    end
+    local function save(slot, rec)
+        if not DB then return end
+        local S = DB.trinketSaved
+        local me = who()
+        if type(S) ~= "table" or S.who ~= me then S = { who = me }; DB.trinketSaved = S end
+        if not rec then S[slot] = nil return end
+        S[slot] = { id = rec.id, use = rec.use, spell = rec.spell, len = length(rec),
+                    icon = (type(rec.icon) == "number" or type(rec.icon) == "string") and rec.icon or nil,
+                    start = rec.start, dur = rec.dur }
+    end
+    -- What was saved for this slot (same character, and the same item when the item can be read):
+    -- fills the gaps after a /reload, even one in the middle of a fight.
+    local function adopt(slot, rec, now)
+        local S = DB and DB.trinketSaved
+        local old = type(S) == "table" and S.who == who() and S[slot]
+        if type(old) ~= "table" or type(old.id) ~= "number" then return rec end
+        if rec and rec.id ~= old.id then return rec end
+        rec = rec or { id = old.id }
+        if rec.use == nil and type(old.use) == "boolean" then rec.use = old.use end
+        rec.spell = rec.spell or num(old.spell)
+        rec.icon = rec.icon or old.icon
+        rec.len = num(old.len)
+        local s, d = num(old.start), num(old.dur)
+        if not rec.start and s and d and s <= now and s + d > now then rec.start, rec.dur, rec.why = s, d, "saved" end
+        return rec
+    end
+    local function setTimer(slot, rec, start, dur, why)
+        rec.start, rec.dur, rec.why, rec.setAt = start, dur, why, GetTime()
+        save(slot, rec)
+    end
+
+    -- Reads both slots. Every answer is checked: a hidden one never replaces what we know.
+    local function learn(now)
+        if not DB then return end
+        K.stale, K.learnAt = false, now + 1
+        -- the first seconds after login are not a "swap": the game is still handing out your gear
+        K.first = K.first or now
+        local booted = now - K.first >= 3
+        for _, slot in ipairs(SLOTS) do
+            local ok, id = pcall(GetInventoryItemID, "player", slot)
+            local rec = K.slots[slot]
+            if not ok or secret(id) then
+                if not rec then K.slots[slot] = adopt(slot, nil, now) end
+            elseif type(id) ~= "number" then
+                if rec then log("slot %d: empty", slot) end
+                K.slots[slot] = nil
+                save(slot, nil)
+            else
+                local swapped = false
+                if not rec or rec.id ~= id then
+                    swapped = booted
+                    rec = { id = id }
+                    if not swapped then rec = adopt(slot, rec, now) end
+                    K.slots[slot] = rec
+                end
+                local use, sid = itemUse(id)
+                if use then
+                    rec.use = use == "use"
+                    rec.spell = sid or rec.spell
+                elseif rec.use == nil then
+                    K.stale = true          -- not loaded yet: ask again in a second
+                end
+                local tex
+                if GetInventoryItemTexture then
+                    local okT, t = pcall(GetInventoryItemTexture, "player", slot)
+                    if okT and not secret(t) and t ~= nil then tex = t end
+                end
+                if not tex and C_Item and C_Item.GetItemIconByID then
+                    local okT, t = pcall(C_Item.GetItemIconByID, id)
+                    if okT and not secret(t) and t ~= nil then tex = t end
+                end
+                rec.icon = tex or rec.icon
+                if rec.use then
+                    if rec.tip == nil then rec.tip = tipLen(slot, id) or false end
+                    if rec.base == nil and rec.spell and GetSpellBaseCooldown then
+                        local okB, ms = pcall(GetSpellBaseCooldown, rec.spell)
+                        ms = okB and num(ms)
+                        rec.base = ms and ms > 1500 and ms / 1000 or false
+                    end
+                    -- a trinket you just put on is locked for 30 s (the game's answer, when plain, wins)
+                    if swapped then setTimer(slot, rec, now, EQUIP_LOCK, "equip") end
+                end
+                if swapped or not rec.logged then
+                    rec.logged = true
+                    log("slot %d: item %d, %s, spell %s, icon %s, length %s", slot, id,
+                        (rec.use == true and "use") or (rec.use == false and "passive") or "not loaded",
+                        tostring(rec.spell), rec.icon and "ok" or "none", tostring(length(rec) or "?"))
+                end
+                save(slot, rec)
+            end
+        end
+    end
+
+    -- the icons ---------------------------------------------------------------------------
+    local f = CreateFrame("Frame", "DBagsAlertsTrinkets", UIParent)
+    f:SetSize(SIZE * 2 + GAP, SIZE); f:SetFrameStrata("MEDIUM"); f:Hide()
+    f:SetMovable(true); f:SetClampedToScreen(true); f:RegisterForDrag("LeftButton"); f:EnableMouse(false)
+    K.frame = f
+    f.buttons = {}
+    for i = 1, 2 do
+        local b = CreateFrame("Frame", nil, f)
+        b:SetSize(SIZE, SIZE); b:SetPoint("TOPLEFT", (i - 1) * (SIZE + GAP), 0); b:Hide()
+        -- the ready glow sits on its own frame, so its flash never changes the icon's opacity
+        local level = b:GetFrameLevel()
+        b.shine = CreateFrame("Frame", nil, b); b.shine:SetAllPoints(); b.shine:SetFrameLevel(level + 1); b.shine:Hide()
+        b.glow = b.shine:CreateTexture(nil, "BACKGROUND"); b.glow:SetPoint("CENTER"); b.glow:SetSize(SIZE / 0.64, SIZE / 0.64)
+        b.glow:SetTexture(MEDIA .. "ProcGlow.tga"); b.glow:SetBlendMode("ADD"); b.glow:SetVertexColor(1, 0.82, 0.2, 0.8)
+        b.pulse = b.shine:CreateAnimationGroup(); b.pulse:SetLooping("BOUNCE")
+        do
+            local a = b.pulse:CreateAnimation("Alpha"); a:SetFromAlpha(1); a:SetToAlpha(0.25); a:SetDuration(0.3)
+        end
+        b.icon = b:CreateTexture(nil, "ARTWORK"); b.icon:SetAllPoints(); b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        b.dark = b:CreateTexture(nil, "ARTWORK", nil, 2); b.dark:SetAllPoints(); b.dark:SetColorTexture(0, 0, 0, 0.5); b.dark:Hide()
+        b.edge = addBorder(b, 0, 0, 0, 1, 2)
+        -- the game's own sweep (it takes hidden values as they are)
+        b.cd = CreateFrame("Cooldown", nil, b, "CooldownFrameTemplate")
+        b.cd:SetAllPoints(); b.cd:SetFrameLevel(level + 2); b.cd:Hide()
+        pcall(b.cd.SetDrawEdge, b.cd, false); pcall(b.cd.SetDrawBling, b.cd, false)
+        pcall(b.cd.SetSwipeColor, b.cd, 0, 0, 0, 0.6)
+        b.top = CreateFrame("Frame", nil, b); b.top:SetAllPoints(); b.top:SetFrameLevel(level + 3)   -- the number sits over the sweep
+        b.num = b.top:CreateFontString(nil, "OVERLAY"); styleText(b.num, 22, 1, 1, 1)
+        b.num:SetPoint("CENTER", 0, 0)
+        b.s = {}                            -- what this icon shows right now
+        f.buttons[i] = b
+    end
+
+    -- Where it goes by default: under the HUD's bars, in the middle (the totem bar's spot). A
+    -- Shaman with the totem bar on gets it just right of the totem bar, on the same line.
+    local function home()
+        local T = DRU.totems
+        local ax, ay = 126, 264
+        if DRU.suiteHome then                  -- the Suite layout: right end of the cooldown row
+            local sx, sy, sk = DRU.suiteHome("trinkets")
+            if sx then return sx, sy, sk end
+        end
+        if T and T.home then ax, ay = T.home() end
+        if CLASS == "SHAMAN" and T and DB.totemBar ~= false then
+            ax = ax + (46 * 4 + 6 * 3) / 2 + 12 + (SIZE * 2 + GAP) / 2
+        end
+        return ax, ay
+    end
+    function K.apply()
+        if not DB then return end
+        local hud = DBagsAlertsState.main
+        local all = tonumber(DB.scale) or 1
+        local x, y = pick(DB[DRU.pk("trinketX")], -1000, 1000, 0), pick(DB[DRU.pk("trinketY")], -600, 600, 0)
+        local ax, ay, fit = home()             -- fit: the Suite layout draws them at its block's icon size
+        local scale = all * pick(DB.trinketSize, 0.5, 3, 1) * (fit or 1)
+        K.ax, K.ay, K.all = ax, ay, all
+        f:SetScale(scale)
+        f:ClearAllPoints()
+        if hud then
+            f:SetPoint("TOP", hud, "TOPLEFT", (ax * all + x) / scale, (-ay * all + y) / scale)
+        else
+            f:SetPoint("CENTER", UIParent, "CENTER", x / scale, (y - 320) / scale)
+        end
+        f:SetAlpha(pick(DB.trinketAlpha, 0.2, 1, 1))
+    end
+    f:SetScript("OnDragStart", function(self) if K.placing or (DB and DB.locked == false) then self:StartMoving() end end)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        if self.SetUserPlaced then self:SetUserPlaced(false) end   -- we save the place ourselves
+        local hud = DBagsAlertsState.main
+        local x, top = self:GetCenter(), self:GetTop()
+        local left, hudTop = hud and hud:GetLeft(), hud and hud:GetTop()
+        local mine, screen, theirs = self:GetEffectiveScale(), UIParent:GetEffectiveScale(), hud and hud:GetEffectiveScale()
+        if x and top and left and hudTop and mine and theirs and screen and screen > 0 then
+            local ax, ay = home()
+            local all = tonumber(DB.scale) or 1
+            -- saved as the distance from the home spot, in screen pixels
+            DB[DRU.pk("trinketX")] = math.floor(x * mine / screen - left * theirs / screen - ax * all + 0.5)
+            DB[DRU.pk("trinketY")] = math.floor(top * mine / screen - hudTop * theirs / screen + ay * all + 0.5)
+        end
+        K.apply()
+        if K.moved then K.moved() end
+    end)
+
+    local function clock(left)
+        if left >= 3600 then return string.format("%dh", math.ceil(left / 3600)) end
+        if left >= 600 then return string.format("%dm", math.ceil(left / 60)) end
+        if left >= 60 then return string.format("%d:%02d", math.floor(left / 60), math.floor(left % 60)) end
+        return string.format("%d", math.max(1, math.ceil(left)))
+    end
+    -- ready = gold edge + glow; cool = grey and dark; unsure = the plain icon (the game's sweep talks)
+    local function paint(b, state)
+        if b.s.state == state then return end
+        b.s.state = state
+        local cool = state == "cool"
+        b.icon:SetDesaturated(cool)
+        b.dark:SetShown(cool)
+        b.shine:SetShown(state == "ready")
+        if state == "ready" then colorBorder(b.edge, 1, 0.82, 0, 1) else colorBorder(b.edge, 0, 0, 0, 1) end
+        if state ~= "ready" and b.s.flash then b.s.flash = nil; b.pulse:Stop() end
+    end
+    -- A hidden icon is handed to the game as it is (never looked at). false = nothing to show.
+    local function setIcon(b, tex)
+        if secret(tex) then
+            b.s.shownIcon = nil
+            return (pcall(b.icon.SetTexture, b.icon, tex))
+        end
+        if tex == nil then return false end
+        if b.s.shownIcon ~= tex then b.s.shownIcon = tex; b.icon:SetTexture(tex) end
+        return true
+    end
+    -- the game's cooldown for a slot: "plain" + numbers, "hidden" + values we must not look at, or nil
+    local function gameCd(slot)
+        if not GetInventoryItemCooldown then return nil end
+        local ok, start, dur = pcall(GetInventoryItemCooldown, "player", slot)
+        if not ok then return nil end
+        if secret(start) or secret(dur) then return "hidden", start, dur end
+        if type(start) ~= "number" or type(dur) ~= "number" then return nil end
+        return "plain", start, dur
+    end
+    local function noSweep(b)
+        b.s.cdStart, b.s.cdDur, b.s.cdGame = nil, nil, nil
+        b.cd:Hide()
+    end
+    local function sweep(b, start, dur, gameNumbers)
+        local known = not secret(start) and not secret(dur)
+        if known and b.s.cdStart == start and b.s.cdDur == dur and b.s.cdGame == gameNumbers then return true end
+        b.s.cdStart, b.s.cdDur, b.s.cdGame = nil, nil, nil
+        if not pcall(b.cd.SetCooldown, b.cd, start, dur) then b.cd:Hide() return false end
+        if known then b.s.cdStart, b.s.cdDur, b.s.cdGame = start, dur, gameNumbers end
+        b.cd.noCooldownCount = not gameNumbers or nil       -- our own number is enough
+        if b.cd.SetHideCountdownNumbers then pcall(b.cd.SetHideCountdownNumbers, b.cd, not gameNumbers) end
+        b.cd:Show()
+        return true
+    end
+
+    -- One slot's state: "cool", "ready" or "unsure". The second value says who answered.
+    local function state(b, slot, rec, now)
+        local how, gs, gd = gameCd(slot)
+        if how == "plain" then
+            rec.doubt = nil
+            if gs > 0 and gd > 1.5 and gs + gd > now then
+                if rec.start ~= gs or rec.dur ~= gd then
+                    rec.start, rec.dur = gs, gd
+                    if not (rec.setAt and now - rec.setAt < 2) then rec.why = "game" end
+                    save(slot, rec)
+                end
+                -- the cooldown our own press started: that is this trinket's real length
+                if rec.usedAt and math.abs(gs - rec.usedAt) < 2 then
+                    DB.trinketLen = DB.trinketLen or {}
+                    if DB.trinketLen[rec.id] ~= gd then log("slot %d: learned length %.0fs", slot, gd) end
+                    DB.trinketLen[rec.id] = gd
+                    rec.usedAt = nil
+                end
+            elseif rec.start and now - (rec.setAt or 0) > 1 then   -- (a fresh press: the game is a beat behind)
+                rec.start, rec.dur, rec.why = nil, nil, nil
+                save(slot, rec)
+            end
+            -- what pressing the OTHER trinket does to this one (a shared lock, or nothing)
+            if rec.otherAt and now - rec.otherAt >= 0.4 then
+                if gs > 0 and gd > 1.5 and math.abs(gs - rec.otherAt) < 2 then DB.trinketShare = gd
+                elseif not (gs > 0 and gd > 1.5 and gs + gd > now) then DB.trinketShare = 0 end
+                rec.otherAt = nil
+            end
+        end
+        if rec.start and now >= rec.start + rec.dur then rec.start, rec.dur, rec.why = nil, nil, nil end
+        if rec.start then
+            sweep(b, rec.start, rec.dur, false)
+            local left = rec.start + rec.dur - now
+            setText(b.num, clock(left))
+            if left <= 5 then b.num:SetTextColor(1, 0.82, 0) else b.num:SetTextColor(1, 1, 1) end
+            return "cool", how == "plain" and "game" or (rec.why or "own timer")
+        end
+        setText(b.num, "")
+        if how == "hidden" then
+            -- our timer says nothing is running; the game still draws its own hidden answer
+            sweep(b, gs, gd, true)
+            if not length(rec) or (rec.doubt and now < rec.doubt) then return "unsure", "hidden" end
+            return "ready", "own timer"
+        end
+        noSweep(b)
+        if how == "plain" then return "ready", "game" end
+        if not length(rec) then return "unsure", "no answer" end
+        return "ready", "own timer"
+    end
+
+    -- Your own casts. The spell id stays plain in a fight: a trinket's Use spell starts its timer.
+    local function cast(id)
+        id = num(id)
+        if not id then return end
+        local now = GetTime()
+        local hit
+        for _, slot in ipairs(SLOTS) do
+            local rec = K.slots[slot]
+            if rec and rec.use and rec.spell == id then     -- two of the same: the one that is not cooling
+                if not hit or (K.slots[hit].start and not rec.start) then hit = slot end
+            end
+        end
+        if not hit then return end
+        local rec = K.slots[hit]
+        rec.usedAt = now
+        local len = length(rec)
+        if len then setTimer(hit, rec, now, len, "use") end
+        log("slot %d: used (spell %d), %s", hit, id, len and string.format("%.0fs timer", len) or "length not known yet")
+        for _, slot in ipairs(SLOTS) do
+            local other = slot ~= hit and K.slots[slot]
+            if other and other.use then
+                other.otherAt = now
+                local share = num(DB.trinketShare)
+                if not share then
+                    other.doubt = now + DOUBT               -- never seen what this does: no "ready" glow for a bit
+                elseif share > 1.5 and not (other.start and other.start + other.dur >= now + share) then
+                    setTimer(slot, other, now, share, "shared")
+                end
+            end
+        end
+    end
+
+    local tick
+    local function update()
+        if not DB then return end
+        local on = DB.trinkets ~= false
+        local preview = K.placing or (on and DB.locked == false)
+        f:EnableMouse(preview and true or false)
+        if not on and not preview then
+            f.up = false; f:Hide(); f:SetScript("OnUpdate", nil)
+            return
+        end
+        local now = GetTime()
+        if on and K.stale and now >= K.learnAt then learn(now) end
+        local debug = debugOn()
+        local n, fight = 0, InCombatLockdown()
+        for i, slot in ipairs(SLOTS) do
+            local b = f.buttons[i]
+            local rec = on and K.slots[slot] or nil
+            local shown = false
+            if rec and rec.use then
+                shown = setIcon(b, rec.icon)
+                if not shown and GetInventoryItemTexture then      -- icon never saved: the game's own, or no icon at all
+                    local ok, tex = pcall(GetInventoryItemTexture, "player", slot)
+                    if ok then
+                        shown = setIcon(b, tex)
+                        if shown and not secret(tex) then rec.icon = tex end
+                    end
+                end
+            end
+            if shown then
+                local was = b.s.state
+                local st, by = state(b, slot, rec, now)
+                paint(b, st)
+                -- the moment it comes back in a fight: a short flash (and a sound, if you turned it on)
+                if st == "ready" and was == "cool" and b.s.item == rec.id and fight then
+                    b.s.flash = now + 1.5; b.pulse:Play()
+                    if DB.trinketSound and PlaySound and SOUNDKIT then
+                        local kit = SOUNDKIT.IG_PLAYER_INVITE or SOUNDKIT.RAID_WARNING
+                        if kit then PlaySound(kit, "Master") end
+                    end
+                    log("slot %d: ready", slot)
+                end
+                if b.s.flash and now >= b.s.flash then b.s.flash = nil; b.pulse:Stop() end
+                b.s.item = rec.id
+                if debug then
+                    local sig = st .. "|" .. by
+                    if b.s.sig ~= sig then b.s.sig = sig; log("slot %d: %s by %s", slot, st, by) end
+                end
+            elseif preview then                      -- unlocked or Settings: show where the icons sit
+                setIcon(b, PREVIEW); noSweep(b); setText(b.num, "")
+                b.s.item = nil
+                paint(b, "ready")
+                shown = true
+            else
+                b.s.state = nil; b.s.shownIcon = nil; b.s.item = nil; b.s.sig = nil
+                if b.s.flash then b.s.flash = nil; b.pulse:Stop() end
+                noSweep(b); b:Hide()
+            end
+            if shown then
+                n = n + 1
+                b.s.want = n
+            else
+                b.s.want = nil
+            end
+        end
+        -- one icon sits in the middle; two sit side by side
+        for i = 1, 2 do
+            local b = f.buttons[i]
+            if b.s.want then
+                local x = (2 - n) * (SIZE + GAP) / 2 + (b.s.want - 1) * (SIZE + GAP)
+                if b.s.at ~= x then b.s.at = x; b:ClearAllPoints(); b:SetPoint("TOPLEFT", x, 0) end
+                b:Show()
+            end
+        end
+        if n > 0 then
+            local ax, ay = home()
+            if f.up ~= true or ax ~= K.ax or ay ~= K.ay or (tonumber(DB.scale) or 1) ~= K.all then K.apply() end
+            if f.up ~= true then f.up = true; f:Show() end
+        elseif f.up ~= false then
+            f.up = false; f:Hide()
+        end
+        f:SetScript("OnUpdate", n > 0 and tick or nil)
+    end
+    local function safeUpdate()
+        if DB and not pcall(update) then f.up = false; f:Hide() end
+    end
+    K.update = safeUpdate
+    local wait = 0
+    tick = function(_, dt)                 -- runs only while an icon is shown
+        wait = wait + dt
+        if wait < 0.2 then return end
+        wait = 0
+        safeUpdate()
+    end
+
+    -- Settings preview: shows the icons so you can see your changes and drag them.
+    function K.isPlacing() return K.placing end
+    function K.place(on)
+        on = on and true or false
+        if on == K.placing then if on then K.apply() end return end
+        K.placing = on
+        if on then K.apply() end
+        safeUpdate()
+    end
+
+    -- /bb trinkets check: what it can read right now (handy to run once in a fight)
+    function K.report()
+        local now = GetTime()
+        if not InCombatLockdown() then learn(now) end
+        local function seen(ok, v)
+            if not ok then return "error" end
+            if secret(v) then return "HIDDEN" end
+            return v == nil and "nothing" or "plain"
+        end
+        say("trinkets %s. In a fight: %s.", DB.trinkets ~= false and "ON" or "OFF", InCombatLockdown() and "yes" or "no")
+        for _, slot in ipairs(SLOTS) do
+            local rec = K.slots[slot]
+            local okI, id = pcall(GetInventoryItemID, "player", slot)
+            local tex, cd = "no such call", "no such call"
+            if GetInventoryItemTexture then tex = seen(pcall(GetInventoryItemTexture, "player", slot)) end
+            if GetInventoryItemCooldown then cd = seen(pcall(GetInventoryItemCooldown, "player", slot)) end
+            local bag = "no such call"
+            if rec and C_Container and C_Container.GetItemCooldown then bag = seen(pcall(C_Container.GetItemCooldown, rec.id)) end
+            if not rec then
+                say("  slot %d: empty or not read (item id %s).", slot, seen(okI, id))
+            else
+                local len = length(rec)
+                local left = rec.start and rec.start + rec.dur - now
+                say("  slot %d: item %d, %s, spell %s, cooldown %s, %s", slot, rec.id,
+                    (rec.use == true and "has a Use") or (rec.use == false and "passive (not shown)") or "not loaded yet",
+                    tostring(rec.spell or "none"), len and string.format("%ds", len) or "not known yet",
+                    (left and left > 0) and string.format("cooling %ds (%s)", left, tostring(rec.why)) or "no timer running")
+                say("    game says: item id %s, icon %s, slot cooldown %s, item cooldown %s; saved icon %s.",
+                    seen(okI, id), tex, cd, bag, rec.icon and "yes" or "no")
+            end
+        end
+        local share = num(DB.trinketShare)
+        say("  other trinket's lock: %s.", (not share and "not seen yet") or (share > 1.5 and string.format("%ds", share)) or "none")
+    end
+
+    local watch = CreateFrame("Frame")
+    local EVENTS = { PLAYER_ENTERING_WORLD = true, PLAYER_REGEN_DISABLED = true, PLAYER_REGEN_ENABLED = true,
+                     BAG_UPDATE_COOLDOWN = true }
+    local GEAR = { PLAYER_EQUIPMENT_CHANGED = true, GET_ITEM_INFO_RECEIVED = true, PLAYER_ENTERING_WORLD = true,
+                   PLAYER_REGEN_ENABLED = true }
+    local MINE = { UNIT_INVENTORY_CHANGED = true, UNIT_SPELLCAST_SUCCEEDED = true }
+    for e in pairs(EVENTS) do pcall(watch.RegisterEvent, watch, e) end
+    for e in pairs(GEAR) do pcall(watch.RegisterEvent, watch, e) end
+    for e in pairs(MINE) do pcall(watch.RegisterUnitEvent, watch, e, "player") end
+    watch:SetScript("OnEvent", function(_, event, unit, _, id)
+        if not DB then return end
+        if event == "GET_ITEM_INFO_RECEIVED" and not K.stale then return end   -- only while we wait for an item
+        if GEAR[event] then K.stale = true; K.learnAt = 0 end
+        if MINE[event] then
+            if plain(unit, nil) ~= "player" then return end
+            if event == "UNIT_INVENTORY_CHANGED" then K.stale = true; K.learnAt = 0
+            elseif DB.trinkets ~= false then pcall(cast, id) end
+        elseif not EVENTS[event] and not GEAR[event] then
+            return
+        end
+        safeUpdate()
+    end)
+end
+DRU.trinketBuild(); DRU.trinketBuild = nil
 
 end   -- events block
 
@@ -7614,7 +8306,7 @@ local WARRIOR_MACROS = {
       "Heroic Strike. Shift: Cleave." },
     -- Execute does not work in Defensive Stance: first press swaps out (Berserker once you have it)
     { "PA Execute", function()
-          local s = spell["Berserker Stance"] and "Berserker Stance" or "Battle Stance"
+          local s = DRU.dpsStance()
           return "#showtooltip Execute\n/startattack\n/cast [stance:2] " .. s .. "; Execute"
       end, "Execute. In Defensive: 1st press leaves it, 2nd Execute." },
     { "PA VRush", "#showtooltip Victory Rush\n/startattack\n/cast Victory Rush",
@@ -7667,8 +8359,20 @@ local WARRIOR_MACROS = {
           for _, r in ipairs({ "Elune's Light", "Blood Fury", "Berserking" }) do
               if spell[r] then racial = "/cast " .. r .. "\n" break end
           end
-          return "#showtooltip Death Wish\n/startattack\n" .. racial .. "/cast Death Wish"
-      end, "Death Wish + your burst racial + auto-attack." },
+          -- No spam (the user asked): BattleBuddyBurst(1) mutes the "not ready yet" voice while the lines
+          -- run; BattleBuddyBurst() puts it back, wipes the red error lines and says the funny line only
+          -- when Death Wish can really have gone off (not on every press while it cools down).
+          -- both trinket slots by number (13, 14), so a new trinket works with no macro change
+          return "#showtooltip Death Wish\n/startattack\n/run BattleBuddyBurst(1)\n" .. racial
+              .. "/use 13\n/use 14\n/cast Death Wish\n/run BattleBuddyBurst()"
+      end, "Death Wish + both trinket slots + your burst racial + auto-attack. Says a funny line once per Death Wish, no error spam." },
+    -- Recklessness (level 50, Berserker Stance, 30 minute cooldown in Forever): its own button, never
+    -- inside Death Wish (that one is ready every 3 minutes and would burn this one on trash).
+    -- 1st press outside Berserker: stance only (trinkets wait for the real press). Quiet: no joke line.
+    { "PA Recklessness", "#showtooltip Recklessness\n/startattack\n/run BattleBuddyBurst(1)\n"
+          .. "/use [stance:3] 13\n/use [stance:3] 14\n/cast [nostance:3] Berserker Stance; Recklessness\n"
+          .. "/run BattleBuddyBurst(nil,1)",
+      "Recklessness (30 min) + both trinket slots. Goes Berserker first if needed (press again). Save it: boss under 20% or a fight you must win." },
     { "PA Reckless", "#showtooltip Reckless Swings\n/startattack\n/cast Reckless Swings",
       "Reckless Swings + auto-attack." },
     { "PA Retaliation", "#showtooltip Retaliation\n/startattack\n/cast [nostance:1] Battle Stance; Retaliation",
@@ -7678,18 +8382,18 @@ local WARRIOR_MACROS = {
       end, "Shield Wall. Puts your shield on and goes Defensive first if needed (press again)." },
     -- sword and board on / off (PvP and "oh no" moments)
     { "PA Board", function()
-          local st = spell["Berserker Stance"] and "Berserker Stance" or "Battle Stance"
+          local st = DRU.dpsStance()
           return "#showtooltip\n" .. DRU.toggleLines() .. "/cast [stance:2] " .. st .. "; Defensive Stance"
       end, "Sword and board on/off: shield + Defensive, press again for your weapon + Berserker." },
     { "PA Weapons", function()
-          local st = spell["Berserker Stance"] and "Berserker Stance" or "Battle Stance"
+          local st = DRU.dpsStance()
           return "#showtooltip " .. st .. "\n" .. DRU.weaponLines() .. "/cast [stance:2] " .. st
       end, "Back to your damage weapons (off-hand or two-hander) + damage stance." },
     -- PvP
     { "PA Disarm", "#showtooltip Disarm\n/startattack\n/cast [nostance:2] Defensive Stance; [@mouseover,harm,nodead][] Disarm",
       "Mouseover Disarm (goes Defensive first if needed)." },
     { "PA Hamstring", function()
-          local st = spell["Berserker Stance"] and "Berserker Stance" or "Battle Stance"
+          local st = DRU.dpsStance()
           return "#showtooltip Hamstring\n/startattack\n/cast [stance:2] " .. st .. "; [@mouseover,harm,nodead][] Hamstring"
       end, "Mouseover Hamstring (leaves Defensive first if needed)." },
     { "PA Fear Shout", "#showtooltip Intimidating Shout\n/cast Intimidating Shout",
@@ -8020,6 +8724,46 @@ local function heading(parent, text, y)
     return fs
 end
 
+-- A missing upkeep buff (shout, mark, armor, shield, weapon) stays soft until an enemy is targeted
+-- or a fight starts. Plain flags only (ctx.combat / ctx.hostile are never hidden values).
+DRU.SOFT_CUES = { shout = true, motw = true, thorns = true, armor = true, sShield = true, sImbue = true }
+function DRU.softCue(key)
+    if not DB or DB.softBuffs == false or (key and not DRU.SOFT_CUES[key]) then return false end
+    return not (ctx.combat == true or ctx.hostile == true)
+end
+
+-- The "BB Death Wish" macro calls this from its own key press (display and chat only: it casts nothing).
+--   BattleBuddyBurst(1)  first line: the "not ready yet" voice off while the macro's lines run
+--   BattleBuddyBurst()   last line: voice back as it was, red error lines wiped, and the funny line in
+--                        /say - once per Death Wish (3 minute cooldown), never on every press.
+-- Death Wish adds damage taken, so you are about to get beat up (the user asked for the joke).
+DRU.burst = { said = -999, cast = -999, lines = {
+    "DEATH WISH! Big hits incoming... mostly into my face!",
+    "Cooldowns popped! Somebody heal me, I'm about to get beat up!",
+    "Death Wish: 20% more damage, 100% more getting beat up!",
+    "Warrior cooldowns GO! See you at the spirit healer!",
+} }
+function BattleBuddyBurst(start, quiet)
+    local B = DRU.burst
+    if start then
+        local okG, was = pcall(GetCVar, "Sound_EnableErrorSpeech")
+        if okG and (was == "0" or was == "1") and B.voice == nil then B.voice = was end
+        pcall(SetCVar, "Sound_EnableErrorSpeech", "0")
+        return
+    end
+    if B.voice ~= nil then pcall(SetCVar, "Sound_EnableErrorSpeech", B.voice); B.voice = nil end
+    if UIErrorsFrame and UIErrorsFrame.Clear then pcall(UIErrorsFrame.Clear, UIErrorsFrame) end
+    if quiet then return end   -- BB Recklessness: errors wiped, no Death Wish joke
+    -- the line: Death Wish is known, its 3 minutes since our last real cast are over, and not said just now
+    local now = GetTime()
+    local cast = DRU.classCastAt and DRU.classCastAt["Death Wish"]
+    if type(cast) == "number" and cast > B.cast then B.cast = cast end
+    if not spell["Death Wish"] or now - B.cast < 175 or now - B.said < 60 then return end
+    B.said = now
+    local send = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
+    if send then pcall(send, B.lines[math.random(#B.lines)], "SAY") end
+end
+
 -- Starter setup only changes presentation/features, never spell history or macros.
 function DBagsAlertsState.starterSetup(restore)
     if not DB or InCombatLockdown() then say("Change the setup after combat.");return false end
@@ -8117,8 +8861,12 @@ local function buildSettings()
     check(display,"locked","Lock HUD position","Uncheck to drag the HUD.")
     check(display,"stack","Large spell cue","Show one clear next-spell cue.")
     check(display,"names","Spell names","Show the spell name below the cue.")
-    -- only with the partner add-on loaded: who shows the next button (click to change)
-    if type(_G.BattleBuddyLab)=="table" then button(display,"labMode",DRU.labLabel(),DRU.labCycle) end
+    -- only with the partner add-on loaded: its button in the middle, Battle Buddy's pieces around it
+    if type(DBagsAlertsState.partner)=="table" then
+        button(display,"suiteMode",DRU.suiteLabel(),DRU.suiteCycle)
+        slider(display,"suiteAlpha","Suite layout opacity",20,100,5,"%d%%",function() return math.floor((DB.suiteAlpha or 1)*100+0.5) end,function(v) DB.suiteAlpha=v/100 end)
+        button(display,"suiteTest","Show every piece",function() if DRU.suiteTest then DRU.suiteTest() end end)
+    end
     check(display,"classic","Classic borders","Use WoW borders and glossy bars.",function() return DB.style~="clean" end,function(v) DB.style=v and "classic" or "clean";relayout() end)
     check(display,"sound","Alert sound","Play a sound for danger alerts.")
     check(display,"voice","Alert voice","Say danger alerts out loud.")
@@ -8159,6 +8907,7 @@ local function buildSettings()
         {"attackBig","Attack alert",false,0,"attack"},
     }
     if CLASS=="SHAMAN" and DRU.totems then parts[#parts+1]={"totemBar","Totem bar",false,0,"totem"} end
+    if DRU.trinkets then parts[#parts+1]={"trinketBar","Trinkets",false,0,"trinket"} end
     -- The big DoT alert: size, place and opacity work without "Separate sizes". Any change shows
     -- the alert so you see it; it can also be dragged while it is shown this way.
     DRU.dotBigMoved=refresh
@@ -8179,11 +8928,11 @@ local function buildSettings()
         local A=DRU.attack
         local function show() if A then A.place(true) end end
         slider(group,"attackBigSize","Size",0.5,3,0.05,"%.2fx",function() return DB.attackBigSize or 1 end,function(v) DB.attackBigSize=v;show() end)
-        slider(group,"attackBigX","Left / right",-1000,1000,5,"%d px",function() return DB.attackBigX or 0 end,function(v) DB.attackBigX=v;show() end)
-        slider(group,"attackBigY","Up / down",-600,600,5,"%d px",function() return DB.attackBigY or 250 end,function(v) DB.attackBigY=v;show() end)
+        slider(group,"attackBigX","Left / right",-1000,1000,5,"%d px",function() if DRU.suiteOn and DRU.suiteOn() then return DB.suiteAttackX or 0 end return DB.attackBigX or 0 end,function(v) if DRU.suiteOn and DRU.suiteOn() then DB.suiteAttackX=v else DB.attackBigX=v end;show() end)
+        slider(group,"attackBigY","Up / down",-600,600,5,"%d px",function() if DRU.suiteOn and DRU.suiteOn() then return DB.suiteAttackY or 0 end return DB.attackBigY or 250 end,function(v) if DRU.suiteOn and DRU.suiteOn() then DB.suiteAttackY=v else DB.attackBigY=v end;show() end)
         slider(group,"attackBigAlpha","Opacity",20,100,5,"%d%%",function() return math.floor((DB.attackBigAlpha or 1)*100+0.5) end,function(v) DB.attackBigAlpha=v/100;show() end)
         button(group,"attackBigMove","Show it (drag to move)",function() if A then A.place(not A.isPlacing()) end end)
-        button(group,"attackBigReset","Put it back",function() DB.attackBigSize,DB.attackBigX,DB.attackBigY,DB.attackBigAlpha=1,0,250,1;show();refresh() end)
+        button(group,"attackBigReset","Put it back",function() DB.attackBigSize,DB.attackBigAlpha=1,1;if DRU.suiteOn and DRU.suiteOn() then DB.suiteAttackX,DB.suiteAttackY=nil,nil else DB.attackBigX,DB.attackBigY=0,250 end;show();refresh() end)
     end
     -- The Shaman totem bar: the same four sliders, show and reset.
     if DRU.totems then DRU.totems.moved=refresh end
@@ -8192,11 +8941,24 @@ local function buildSettings()
         local T=DRU.totems
         local function show() if T then T.place(true) end end
         slider(group,"totemBarSize","Size",0.5,3,0.05,"%.2fx",function() return DB.totemBarSize or 1 end,function(v) DB.totemBarSize=v;show() end)
-        slider(group,"totemBarX","Left / right",-1000,1000,5,"%d px",function() return DB.totemBarX or 0 end,function(v) DB.totemBarX=v;show() end)
-        slider(group,"totemBarY","Up / down",-600,600,5,"%d px",function() return DB.totemBarY or 0 end,function(v) DB.totemBarY=v;show() end)
+        slider(group,"totemBarX","Left / right",-1000,1000,5,"%d px",function() return DB[DRU.pk("totemBarX")] or 0 end,function(v) DB[DRU.pk("totemBarX")]=v;show() end)
+        slider(group,"totemBarY","Up / down",-600,600,5,"%d px",function() return DB[DRU.pk("totemBarY")] or 0 end,function(v) DB[DRU.pk("totemBarY")]=v;show() end)
         slider(group,"totemBarAlpha","Opacity",20,100,5,"%d%%",function() return math.floor((DB.totemBarAlpha or 1)*100+0.5) end,function(v) DB.totemBarAlpha=v/100;show() end)
         button(group,"totemBarMove","Show it (drag to move)",function() if T then T.place(not T.isPlacing()) end end)
-        button(group,"totemBarReset","Put it back",function() DB.totemBarSize,DB.totemBarX,DB.totemBarY,DB.totemBarAlpha=1,0,0,1;show();refresh() end)
+        button(group,"totemBarReset","Put it back",function() DB.totemBarSize,DB[DRU.pk("totemBarX")],DB[DRU.pk("totemBarY")],DB.totemBarAlpha=1,0,0,1;show();refresh() end)
+    end
+    -- The trinket icons: the same four sliders, show and reset.
+    if DRU.trinkets then DRU.trinkets.moved=refresh end
+    if outer.HookScript then outer:HookScript("OnHide",function() if DRU.trinkets then DRU.trinkets.place(false) end end) end
+    local function trinketGroup(group)
+        local K=DRU.trinkets
+        local function show() if K then K.place(true) end end
+        slider(group,"trinketSize","Size",0.5,3,0.05,"%.2fx",function() return DB.trinketSize or 1 end,function(v) DB.trinketSize=v;show() end)
+        slider(group,"trinketX","Left / right",-1000,1000,5,"%d px",function() return DB[DRU.pk("trinketX")] or 0 end,function(v) DB[DRU.pk("trinketX")]=v;show() end)
+        slider(group,"trinketY","Up / down",-600,600,5,"%d px",function() return DB[DRU.pk("trinketY")] or 0 end,function(v) DB[DRU.pk("trinketY")]=v;show() end)
+        slider(group,"trinketAlpha","Opacity",20,100,5,"%d%%",function() return math.floor((DB.trinketAlpha or 1)*100+0.5) end,function(v) DB.trinketAlpha=v/100;show() end)
+        button(group,"trinketMove","Show it (drag to move)",function() if K then K.place(not K.isPlacing()) end end)
+        button(group,"trinketReset","Put it back",function() DB.trinketSize,DB[DRU.pk("trinketX")],DB[DRU.pk("trinketY")],DB.trinketAlpha=1,0,0,1;show();refresh() end)
     end
     local partLabel=sizes.body:CreateFontString(nil,"OVERLAY");styleText(partLabel,16,1,0.82,0.2)
     partLabel:SetPoint("TOP",sizes.body,"TOP",0,sizes.y-6)
@@ -8216,7 +8978,7 @@ local function buildSettings()
         local key,label,w,h,own=unpack(entry)
         local frame=CreateFrame("Frame",nil,sizes.body);frame:SetSize(490,350);frame:SetPoint("TOPLEFT",0,sizes.y)
         local group={body=frame,y=0};partGroups[i]=group
-        if own=="attack" then attackBigGroup(group) elseif own=="totem" then totemBarGroup(group) elseif own then dotBigGroup(group) else
+        if own=="attack" then attackBigGroup(group) elseif own=="totem" then totemBarGroup(group) elseif own=="trinket" then trinketGroup(group) elseif own then dotBigGroup(group) else
         slider(group,"size_"..key,"Size",0.6,2,0.05,"%.2fx",function() return DB.partSizes[key] or 1 end,
             function(v) if DB.customSizes then DB.partSizes[key]=v;relayout() end end,true)
         end
@@ -8226,10 +8988,12 @@ local function buildSettings()
                 if fieldKey=="height" and key~="target" and key~="pet" then fieldLabel="Height" end
                 local dbKey=key=="target" and (fieldKey=="width" and "targetWidth" or "targetHeight")
                 slider(group,dbKey or ("geometry_"..key.."_"..fieldKey),fieldLabel,lo,hi,step,"%d px",function()
-                    return dbKey and DB[dbKey] or (DB.geometry[key] and DB.geometry[key][fieldKey]) or default
+                    local G=DB[DRU.pk("geometry")]
+                    return dbKey and DB[DRU.pk(dbKey)] or (G and G[key] and G[key][fieldKey]) or default
                 end,function(v)
                     if not DB.customSizes then return end
-                    if dbKey then DB[dbKey]=v else DB.geometry[key]=DB.geometry[key] or {};DB.geometry[key][fieldKey]=v end
+                    local gk=DRU.pk("geometry")
+                    if dbKey then DB[DRU.pk(dbKey)]=v else DB[gk]=DB[gk] or {};DB[gk][key]=DB[gk][key] or {};DB[gk][key][fieldKey]=v end
                     relayout()
                 end,true)
             end
@@ -8239,10 +9003,12 @@ local function buildSettings()
                 local field,label,lo,hi=unpack(axis)
                 local dbKey=key=="target" and (field=="x" and "targetX" or "targetY")
                 slider(group,dbKey or ("geometry_"..key.."_"..field),label,lo,hi,5,"%d px",function()
-                    return dbKey and DB[dbKey] or (DB.geometry[key] and DB.geometry[key][field]) or 0
+                    local G=DB[DRU.pk("geometry")]
+                    return dbKey and DB[DRU.pk(dbKey)] or (G and G[key] and G[key][field]) or 0
                 end,function(v)
                     if not DB.customSizes then return end
-                    if dbKey then DB[dbKey]=v else DB.geometry[key]=DB.geometry[key] or {};DB.geometry[key][field]=v end
+                    local gk=DRU.pk("geometry")
+                    if dbKey then DB[DRU.pk(dbKey)]=v else DB[gk]=DB[gk] or {};DB[gk][key]=DB[gk][key] or {};DB[gk][key][field]=v end
                     relayout()
                 end,true)
             end
@@ -8259,7 +9025,7 @@ local function buildSettings()
     slider(sizes,"cursorSize","Cursor ring",24,120,4,"%d px",function() return DB.cursorSize or 48 end,
         function(v) DB.cursorSize=v;if DBagsAlertsState.cursorRefresh then DBagsAlertsState.cursorRefresh() end end)
     button(sizes,"petSize","Pet size and position",function() if DBagsAlertsState.openPetSettings then DBagsAlertsState.openPetSettings() end end)
-    button(sizes,"resetSizes","Reset separate sizes",function() for key in pairs(DB.partSizes) do DB.partSizes[key]=1 end;DB.targetWidth=280;DB.targetHeight=9;DB.targetX=0;DB.targetY=0;DB.geometry={};relayout();refresh() end)
+    button(sizes,"resetSizes","Reset separate sizes",function() for key in pairs(DB.partSizes) do DB.partSizes[key]=1 end;DB[DRU.pk("targetWidth")]=280;DB[DRU.pk("targetHeight")]=9;DB[DRU.pk("targetX")]=0;DB[DRU.pk("targetY")]=0;DB[DRU.pk("geometry")]={};relayout();refresh() end)
     local reminders=page("reminders","Reminders")
     check(reminders,"attackNag","Attack reminder","Big ATTACK! when you fight without auto-attacking. Right-click the enemy, the Interact key or any BB macro starts it.",nil,function(v) DB.attackNag=v;if DRU.attack then DRU.attack.update() end end)
     button(reminders,"attackBigPlace","Attack reminder size and place",function() selectPage("sizes");outer.selectPart("attackBig") end)
@@ -8267,6 +9033,11 @@ local function buildSettings()
         check(reminders,"totemBar","Totem bar","Your totems with time left. Red FAR = you walked out of its range.",nil,function(v) DB.totemBar=v;DRU.totems.update() end)
         check(reminders,"totemFar","Totems far warning","Big TOTEMS FAR in a fight when you leave your buff totems behind.",nil,function(v) DB.totemFar=v;DRU.totems.update() end)
         button(reminders,"totemBarPlace","Totem bar size and place",function() selectPage("sizes");outer.selectPart("totemBar") end)
+    end
+    if DRU.trinkets then
+        check(reminders,"trinkets","Trinket icons","Trinkets with a Use. Gold = ready. Dark with seconds = cooling down.",nil,function(v) DB.trinkets=v;DRU.trinkets.update() end)
+        check(reminders,"trinketSound","Trinket ready sound","A soft sound when a trinket comes back in a fight.")
+        button(reminders,"trinketPlace","Trinket size and place",function() selectPage("sizes");outer.selectPart("trinketBar") end)
     end
     for _,entry in ipairs({{"buffNag","Missing buff","Remind me about Battle Shout and other upkeep buffs."},
         {"stanceNag","Stance","Warn when in the wrong stance: Defensive to tank, Berserker for Fury."},{"foodNag","Food buff","Show food I can eat for the XP buff."},
@@ -8366,6 +9137,7 @@ SlashCmdList.DBAGSALERTS = function(msg)
         DBagsAlertsState.starterSetup(cmd=="restore")
     elseif cmd == "unlock" or cmd == "lock" then
         DB.locked = cmd == "lock"; layout(); if DRU.totems then DRU.totems.update() end
+        if DRU.trinkets then DRU.trinkets.update() end
         say(DB.locked and "locked." or "unlocked. Drag to move, scroll to resize.")
     elseif cmd == "macros" or cmd == "macro" then
         makeMacros()
@@ -8373,7 +9145,7 @@ SlashCmdList.DBAGSALERTS = function(msg)
         DB.lux = cmd == "newlook"
         layout()
         say(DB.lux and "floating layout on. /bb oldlook to go back." or "previous layout on. /bb newlook for the floating one.")
-    elseif cmd == "next" and DRU.labSlash(rest) then
+    elseif (cmd == "suite" or cmd == "next") and DRU.suiteSlash(rest, cmd) then
         -- handled (only with the partner add-on loaded; without it this falls to the help list)
     elseif cmd == "test" then
         testUntil = GetTime() + 8; say("preview on.")
@@ -8405,6 +9177,9 @@ SlashCmdList.DBAGSALERTS = function(msg)
         if DB.voice and not DRU.speak("voice on") then say("this game version has no text-to-speech.") end
     elseif cmd == "sound" then
         DB.sound = not DB.sound; say("danger sound %s.", DB.sound and "ON" or "OFF")
+    elseif cmd == "soft" then
+        DB.softBuffs = (rest == "on") or (rest ~= "off" and DB.softBuffs == false)
+        say("soft buff reminders %s.", DB.softBuffs and "ON (bright once you target an enemy)" or "OFF (always bright)")
     elseif cmd == "attack" then
         DB.attackNag = not DB.attackNag; say("attack reminder %s.", DB.attackNag and "ON" or "OFF")
         if DRU.attack then DRU.attack.update() end
@@ -8414,6 +9189,13 @@ SlashCmdList.DBAGSALERTS = function(msg)
         else
             DB.totemBar = not DB.totemBar; say("totem bar %s.", DB.totemBar and "ON" or "OFF")
             DRU.totems.update()
+        end
+    elseif cmd == "trinkets" or cmd == "trinket" then
+        if not DRU.trinkets then say("Trinket icons: not loaded.")
+        elseif rest == "check" then DRU.trinkets.report()
+        else
+            DB.trinkets = not DB.trinkets; say("trinket icons %s.", DB.trinkets and "ON" or "OFF")
+            DRU.trinkets.update()
         end
     elseif cmd == "reset" then
         DBagsAlertsDB = nil; ReloadUI()
@@ -8480,9 +9262,11 @@ SlashCmdList.DBAGSALERTS = function(msg)
         say("  /bb sound          - sound on danger alerts")
         say("  /bb attack         - ATTACK! reminder when you are not auto-attacking")
         say("  /bb totems         - shaman totem bar (red FAR = out of range)")
+        say("  /bb trinkets       - trinket icons (gold = ready); /bb trinkets check")
         say("  /bb voice          - say danger alerts out loud")
         say("  /bb debug          - what the game lets addons read (try in combat)")
         say("  /bb cdm            - what the game's Cooldown Manager tracks")
-        if type(_G.BattleBuddyLab) == "table" then say("  /bb next bb | off | lab - who shows the next button") end
+        say("  /bb soft on | off - missing buffs dim until you target an enemy")
+    if type(DBagsAlertsState.partner) == "table" then say("  /bb suite on | off | test - Suite layout: every piece around the next button") end
     end
 end

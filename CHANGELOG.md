@@ -2,6 +2,17 @@
 
 Every released version, newest first.
 
+## 1.5.0 (2026-12-01)
+
+- **Trinket icons.** Your trinkets that have a Use show as big icons under your bars. Gold means ready to press. Dark with big seconds means cooling down, also after you swap a trinket. A trinket with no Use is not shown. `/bb trinkets` turns it off; `/bb trinkets check` shows what it can see. Move and resize it in Settings, Sizes, Trinkets.
+- **Softer buff reminders.** A missing buff now shows dim until you target an enemy, then goes bright. `/bb soft off` keeps them always bright.
+- **Recklessness macro.** `/bb macros` now makes **BB Recklessness** for Warriors: it goes to Berserker Stance first and uses both trinkets.
+- **Death Wish macro.** **BB Death Wish** now uses both trinket slots and no longer spams red error text. It says one joke line in /say each time Death Wish goes off.
+- **Trainer reminder per character.** A reminder for one character no longer shows on your other characters.
+- **Quieter TOTEMS FAR.** It only shows while you have a live enemy targeted.
+
+Type `/reload` after updating.
+
 ## 1.4.0 (2026-11-28)
 
 - **Sees your buffs in a fight.** The game hides buffs from add-ons in combat. Battle Buddy now reads the game's own Cooldown Manager instead, so put the buffs you care about in it (Tracked Buffs or Tracked Bars). `/bb cdm` shows what it can see. A Settings box can make the Cooldown Manager invisible while Battle Buddy keeps reading it.
