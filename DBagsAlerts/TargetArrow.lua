@@ -2,6 +2,7 @@
 -- It only needs the nameplate frame. It never reads health or other hidden numbers.
 local ART = "Interface\\AddOns\\DBagsAlerts\\Media\\TargetArrow.tga"
 local BASE, LIFT = 56, 34          -- size in px, and how far above the plate it sits
+local LIFT_ROW = 54                -- ...while the row over the nameplate is in use (the aggro dots, 24 to 48)
 local state = { plate = nil, hinted = false }
 DBagsAlertsState.targetArrow = state
 
@@ -60,10 +61,12 @@ local function update()
     if not plate then hide(); hint(); return end
     local size = BASE * (tonumber(d.targetArrowSize) or 1)
     arrow:SetSize(size, size)
-    if state.plate ~= plate then
+    -- one thing per row, bottom to top: the game's debuff icons, the aggro dots, then the arrow
+    local lift = (d.range ~= false or DBagsAlertsState.plateRow) and LIFT_ROW or LIFT
+    if state.plate ~= plate or state.lift ~= lift then
         arrow:ClearAllPoints()
-        if not pcall(arrow.SetPoint, arrow, "BOTTOM", plate, "TOP", 0, LIFT) then hide() return end
-        state.plate = plate
+        if not pcall(arrow.SetPoint, arrow, "BOTTOM", plate, "TOP", 0, lift) then hide() return end
+        state.plate, state.lift = plate, lift
     end
     arrow:Show()
     if not bob:IsPlaying() then bob:Play() end

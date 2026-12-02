@@ -2,6 +2,16 @@
 
 Every released version, newest first.
 
+## 1.6.0 (2026-12-02)
+
+- **Stance ghost (Warrior).** Sit in the wrong stance for 3 seconds in a fight and that stance's icon fills your screen, very faint, until you swap back. It never blocks a click. `/bb ghost off` turns it off; `/bb ghost 20` sets how visible it is (5 to 40).
+- **Aggro dots switch.** `/bb dots off` hides the green, yellow and red aggro dots over enemy nameplates; `/bb dots on` brings them back. The Settings box is still there too.
+- **Clearer nameplates.** The aggro dot no longer covers the game's debuff icons, and the target arrow sits above the dot.
+- **Real alert names.** Settings, Alerts now shows real names (Evasion, War Stomp, Slice and Dice) for every class, not code words.
+- **More of it translated.** Settings and cue words now show in German, French, Spanish, Russian and Chinese too.
+
+Type `/reload` after updating.
+
 ## 1.5.0 (2026-12-01)
 
 - **Trinket icons.** Your trinkets that have a Use show as big icons under your bars. Gold means ready to press. Dark with big seconds means cooling down, also after you swap a trinket. A trinket with no Use is not shown. `/bb trinkets` turns it off; `/bb trinkets check` shows what it can see. Move and resize it in Settings, Sizes, Trinkets.

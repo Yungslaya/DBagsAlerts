@@ -85,6 +85,8 @@ local DEFAULTS = {
     buffNag = true,      -- missing Battle Shout reminder, also out of combat
     softBuffs = true,    -- missing upkeep buffs: small and dim until you target an enemy or a fight starts
     stanceNag = false,    -- flashing "DEFENSIVE" in combat when you are in another stance
+    stanceGhost = true,   -- Warrior: the wrong stance you are sitting in, screen-sized and very faint
+    stanceGhostAlpha = 0.12,  -- ...how faint (0.05 to 0.40)
     foodNag = false,      -- "EAT" button when Well Fed (+5% XP in Forever) is missing and you carry food
     stoneNag = false,     -- weapon stone button when your main hand has no stone on it
     stoneNeed = false,    -- ...and a grey "no stone" icon when you have none
@@ -4092,7 +4094,8 @@ local function pin(d, anchor, onPlate)
         d.anchor = anchor
         d:ClearAllPoints()
         local ok
-        if onPlate then ok = pcall(d.SetPoint, d, "BOTTOM", anchor, "TOP", 0, 6)
+        -- 24 up: the game's own debuff icons sit right on top of the nameplate, the dot goes over them
+        if onPlate then ok = pcall(d.SetPoint, d, "BOTTOM", anchor, "TOP", 0, 24)
         else ok = pcall(d.SetPoint, d, "CENTER", anchor, "TOPRIGHT", -12, -12) end
         if not ok then d.anchor = nil return false end
     end
@@ -4136,7 +4139,7 @@ do
         marker.icon:SetTexture(C_Spell.GetSpellTexture(spell[name]))
         if marker.anchor ~= plate then
             marker:ClearAllPoints()
-            local ok = pcall(marker.SetPoint, marker, "BOTTOM", plate, "TOP", index == 3 and 34 or 0, 28)
+            local ok = pcall(marker.SetPoint, marker, "BOTTOM", plate, "TOP", index == 3 and 34 or 0, 46)
             marker.anchor = ok and plate or nil
         end
         marker:SetShown(marker.anchor == plate)
@@ -5581,6 +5584,26 @@ do   -- stance reminder (own block: Lua's 200 top-level locals limit)
     local fa = ga:CreateAnimation("Alpha")
     fa:SetFromAlpha(1); fa:SetToAlpha(0.25); fa:SetDuration(0.4)
     DBagsAlertsState.stanceNag = f
+    -- The stance ghost: you sit in the wrong stance (not the one your spec fights in) for a few
+    -- seconds in a fight, and that stance's own icon fills the screen, very faint. You see it, and
+    -- you can still play through it: it never takes a click and sits behind every window.
+    -- Its size is set here and between fights, never in one. In a fight it is only shown, hidden,
+    -- given its icon and its faintness.
+    local ghost = CreateFrame("Frame", nil, UIParent)
+    ghost:SetFrameStrata("BACKGROUND")
+    ghost:EnableMouse(false)
+    ghost:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
+    ghost:Hide()
+    ghost.icon = ghost:CreateTexture(nil, "BACKGROUND")
+    ghost.icon:SetAllPoints(); ghost.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    ghost.fit = function()
+        if InCombatLockdown() then return end
+        local h = UIParent:GetHeight()
+        if type(h) ~= "number" or h <= 0 then h = 768 end
+        if ghost.side ~= h then ghost.side = h; ghost:SetSize(h, h) end
+    end
+    ghost.fit()
+    DBagsAlertsState.stanceGhost = ghost
 
     -- is this stance the active one? true / false, or nil when we can't tell
     local function inStance(stance)
@@ -5607,7 +5630,18 @@ do   -- stance reminder (own block: Lua's 200 top-level locals limit)
         return "Defensive Stance", "DEFENSIVE", 2
     end
 
-    local offSince, shownStance
+    -- the icon of the stance you are in right now, or nil when the game will not say
+    local function activeIcon()
+        if not GetNumShapeshiftForms or not GetShapeshiftFormInfo then return nil end
+        local okN, n = pcall(GetNumShapeshiftForms)
+        if not okN or secret(n) or not n then return nil end
+        for i = 1, n do
+            local ok, icon, active = pcall(GetShapeshiftFormInfo, i)
+            if ok and not secret(active) and active and not secret(icon) and icon then return icon end
+        end
+        return nil
+    end
+    local offSince, shownStance, ghostSince
     local t = 0
     local drv = CreateFrame("Frame")
     drv:SetScript("OnUpdate", function(_, e)
@@ -5615,6 +5649,30 @@ do   -- stance reminder (own block: Lua's 200 top-level locals limit)
         if t < 0.2 then return end
         t = 0
         pcall(function()
+            -- the ghost first: its own switch, and it stays when the small cue below is hidden
+            ghost.fit()
+            local home, wait
+            if DB and DB.stanceGhost ~= false and CLASS == "WARRIOR" and ctx.combat and not UnitIsDeadOrGhost("player")
+                and not (IsMounted and plain(IsMounted(), false))
+                and not (UnitOnTaxi and plain(UnitOnTaxi("player"), false))
+                and not (UnitInVehicle and plain(UnitInVehicle("player"), false)) then
+                home, wait = wanted()
+                if home then wait = 3 end                -- 3 s: a quick swap for Overpower never flashes it
+            end
+            local icon = home and inStance(home) == false and activeIcon()
+            if icon then
+                ghostSince = ghostSince or GetTime()
+                if GetTime() - ghostSince >= wait then
+                    local a = tonumber(DB.stanceGhostAlpha) or 0.12
+                    if a < 0.05 then a = 0.05 elseif a > 0.4 then a = 0.4 end
+                    ghost.icon:SetTexture(icon)
+                    ghost:SetAlpha(a)
+                    ghost:Show()
+                end
+            else
+                ghostSince = nil
+                if ghost:IsShown() then ghost:Hide() end
+            end
             local want = DB and DB.stanceNag ~= false and CLASS == "WARRIOR" and ctx.combat and ctx.hostile
                          and not UnitIsDeadOrGhost("player")
             local stance, word, grace
@@ -8767,7 +8825,7 @@ end
 -- Starter setup only changes presentation/features, never spell history or macros.
 function DBagsAlertsState.starterSetup(restore)
     if not DB or InCombatLockdown() then say("Change the setup after combat.");return false end
-    local keys={"scale","customSizes","locked","lux","off","stack","names","advice","target","casts","hideBlizz","cursor","buffNag","stanceNag","foodNag","stoneNag","stoneNeed","range","sound","dotBig","dotBigSound","attackNag","totemBar","totemFar"}
+    local keys={"scale","customSizes","locked","lux","off","stack","names","advice","target","casts","hideBlizz","cursor","buffNag","stanceNag","stanceGhost","stanceGhostAlpha","foodNag","stoneNag","stoneNeed","range","sound","dotBig","dotBigSound","attackNag","totemBar","totemFar"}
     local modules={healerMana={"enabled","range"},partyDefensives={"enabled","groupRange","placeholders"},petPanel={"enabled"},followBuddy={"enabled"}}
     if restore then
         local old=DB.starterBackup;if not old then say("No previous setup saved.");return false end
@@ -9040,7 +9098,8 @@ local function buildSettings()
         button(reminders,"trinketPlace","Trinket size and place",function() selectPage("sizes");outer.selectPart("trinketBar") end)
     end
     for _,entry in ipairs({{"buffNag","Missing buff","Remind me about Battle Shout and other upkeep buffs."},
-        {"stanceNag","Stance","Warn when in the wrong stance: Defensive to tank, Berserker for Fury."},{"foodNag","Food buff","Show food I can eat for the XP buff."},
+        {"stanceNag","Stance","Warn when in the wrong stance: Defensive to tank, Berserker for Fury."},
+        {"stanceGhost","Stance ghost","Warrior: the wrong stance you sit in fills the screen, very faint."},{"foodNag","Food buff","Show food I can eat for the XP buff."},
         {"stoneNag","Weapon stone","Remind me to sharpen or weight my weapon."},{"stoneNeed","Missing weapon stone","Show when I have no stone in my bags."},
         {"advice","Rage tips","Show short rage-spending advice."},{"cursor","Cursor ring","Keep the cursor easy to find."},
         {"cursorCombat","Cursor ring in combat only","Hide the ring outside combat."},
@@ -9054,7 +9113,13 @@ local function buildSettings()
     end
     local alerts=page("alerts","Alerts")
     for _,alert in ipairs(ALERTS) do
-        local key=alert.key;local text=PLAIN[key] or {key,""}
+        -- No plain name written for this alert: use its own on-screen word in normal case
+        -- ("WAR STOMP" -> "War Stomp"), never the code key ("stomp").
+        local key=alert.key
+        local text=PLAIN[key] or {type(alert.label)=="string" and alert.label~="" and (alert.label:lower():gsub("(%a)([%w']*)",function(a,b)
+            local word=a..b
+            if word=="and" or word=="of" or word=="the" or word=="with" then return word end
+            return a:upper()..b end):gsub("^%l",string.upper)) or alert.icon or key,""}
         check(alerts,"alert_"..key,text[1],text[2],function() return not DB.off[key] end,function(v) DB.off[key]=not v or nil;relayout() end)
     end
     check(alerts,"cooldowns","Cooldown row","Show learned cooldowns below your bars.",function() return not DB.off.cooldowns end,function(v) DB.off.cooldowns=not v or nil;relayout() end)
@@ -9222,6 +9287,27 @@ SlashCmdList.DBAGSALERTS = function(msg)
         else say("eat button: not checked yet (try out of combat).") end
     elseif cmd == "why" then
         if DRU.restWhy then DRU.restWhy(say) end
+    elseif cmd == "ghost" then
+        -- the stance ghost: on, off, or a number = how visible it is (5 to 40 percent)
+        local pct = tonumber(rest)
+        if pct then
+            if pct < 5 then pct = 5 elseif pct > 40 then pct = 40 end
+            DB.stanceGhostAlpha = pct / 100; DB.stanceGhost = true
+        else
+            DB.stanceGhost = (rest == "on") or (rest ~= "off" and DB.stanceGhost == false)
+        end
+        say("stance ghost %s (%d%% visible).", DB.stanceGhost and "ON" or "OFF", math.floor((DB.stanceGhostAlpha or 0.12) * 100 + 0.5))
+        local window = DBagsAlertsState.settingsFrame
+        local box = window and window.controls and window.controls.stanceGhost
+        if box and box.SetChecked then box:SetChecked(DB.stanceGhost) end
+    elseif cmd == "dots" or cmd == "aggro" then
+        -- the green / yellow / red aggro dot over enemy nameplates (Settings: Aggro dots)
+        DB.range = (rest == "on") or (rest ~= "off" and DB.range ~= true)
+        say("aggro dots on nameplates %s.", DB.range and "ON" or "OFF")
+        updateRange()
+        local window = DBagsAlertsState.settingsFrame
+        local box = window and window.controls and window.controls.range
+        if box and box.SetChecked then box:SetChecked(DB.range) end
     elseif cmd == "range" then
         local d = DB.rangeDebug
         if d then say("range %s: bar=%s book=%s 10yd=%s", tostring(d.spell), d.bar, d.book, d.close)
@@ -9261,6 +9347,8 @@ SlashCmdList.DBAGSALERTS = function(msg)
         say("  /bb tank | mana 20 - paladin: tank or damage setup, low mana %%")
         say("  /bb sound          - sound on danger alerts")
         say("  /bb attack         - ATTACK! reminder when you are not auto-attacking")
+        say("  /bb dots on | off  - aggro dots over enemy nameplates (green: on you, red: not on you)")
+        if CLASS == "WARRIOR" then say("  /bb ghost on | off | 5-40 - wrong stance fills the screen, very faint (number = how visible)") end
         say("  /bb totems         - shaman totem bar (red FAR = out of range)")
         say("  /bb trinkets       - trinket icons (gold = ready); /bb trinkets check")
         say("  /bb voice          - say danger alerts out loud")

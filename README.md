@@ -74,6 +74,7 @@ Four free addons with one shared look. Use one, or all four.
 
 ## What's new
 
+- **1.6.0:** A faint stance ghost for Warriors in the wrong stance, a `/bb dots` switch for the aggro dots, clearer nameplates, real alert names in Settings for every class, and more translations. Type `/reload` after updating.
 - **1.5.0:** Trinket icons under your bars, softer buff reminders, a Recklessness macro, a better Death Wish macro, and a trainer reminder that is kept per character. Type `/reload` after updating.
 - **1.4.0:** Reads your buffs in a fight through the game's Cooldown Manager, adds an ATTACK! reminder, a Shaman totem bar, Forever-correct Shaman cues and macros, a Flurry tracker and a target arrow. Fully restart WoW after updating.
 - **1.3.1:** DoT tiles no longer go grey while the DoT is still on the mob, and the big DoT reminder stays quiet on dying open-world mobs. Type `/reload` after updating.
