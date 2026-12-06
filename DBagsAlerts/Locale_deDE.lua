@@ -372,6 +372,8 @@ DBagsAlertsLocale:AddLocale("deDE", {
     ["LOW HP: VICTORY RUSH"] = "WENIG LEBEN: SIEGESRAUSCH",
     ["CHECK MELEE RANGE"] = "NAHKAMPFREICHWEITE PRÜFEN",
     ["CHECK STANCE / RAGE"] = "HALTUNG / WUT PRÜFEN",
+    ["Old rank warning ON."] = "Warnung vor alten Rängen AN.",
+    ["Old rank warning OFF."] = "Warnung vor alten Rängen AUS.",
 }, {
     { "^BUFF: (.+)$", "BUFF: %1" },
     { "^OPEN: (.+)$", "ERÖFFNEN: %1" },
@@ -381,4 +383,6 @@ DBagsAlertsLocale:AddLocale("deDE", {
     { "^(.+) → SELF$", "%1 → SELBST" },
     { "^(.+) → ALLY$", "%1 → VERBÜNDETER" },
     { "^(.+) → PARTY$", "%1 → GRUPPE" },
+    { "^Old rank on your bars: (.+)%. Drag in (.+) from your spellbook%.$", "Alter Rang in deinen Leisten: %1. Zieh %2 aus deinem Zauberbuch hinein." },
+    { "^Old ranks on your bars: (%d+) spells%. See chat%.$", "Alte Ränge in deinen Leisten: %1 Zauber. Siehe Chat." },
 })

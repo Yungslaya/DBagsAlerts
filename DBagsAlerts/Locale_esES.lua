@@ -372,6 +372,8 @@ DBagsAlertsLocale:AddLocale("esES", {
     ["LOW HP: VICTORY RUSH"] = "VIDA BAJA: ATAQUE VICTORIA",
     ["CHECK MELEE RANGE"] = "REVISA EL ALCANCE",
     ["CHECK STANCE / RAGE"] = "REVISA ACTITUD / IRA",
+    ["Old rank warning ON."] = "Aviso de rango antiguo ACTIVADO.",
+    ["Old rank warning OFF."] = "Aviso de rango antiguo DESACTIVADO.",
 }, {
     { "^BUFF: (.+)$", "BENEFICIO: %1" },
     { "^OPEN: (.+)$", "ABRIR: %1" },
@@ -381,4 +383,6 @@ DBagsAlertsLocale:AddLocale("esES", {
     { "^(.+) → SELF$", "%1 → TI" },
     { "^(.+) → ALLY$", "%1 → ALIADO" },
     { "^(.+) → PARTY$", "%1 → GRUPO" },
+    { "^Old rank on your bars: (.+)%. Drag in (.+) from your spellbook%.$", "Rango antiguo en tus barras: %1. Arrastra %2 desde tu libro de hechizos." },
+    { "^Old ranks on your bars: (%d+) spells%. See chat%.$", "Rangos antiguos en tus barras: %1 hechizos. Mira el chat." },
 })

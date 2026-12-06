@@ -372,6 +372,8 @@ DBagsAlertsLocale:AddLocale("zhCN", {
     ["LOW HP: VICTORY RUSH"] = "生命低：乘胜追击",
     ["CHECK MELEE RANGE"] = "检查近战距离",
     ["CHECK STANCE / RAGE"] = "检查姿态/怒气",
+    ["Old rank warning ON."] = "旧等级提醒：开。",
+    ["Old rank warning OFF."] = "旧等级提醒：关。",
 }, {
     { "^BUFF: (.+)$", "增益：%1" },
     { "^OPEN: (.+)$", "起手：%1" },
@@ -381,4 +383,6 @@ DBagsAlertsLocale:AddLocale("zhCN", {
     { "^(.+) → SELF$", "%1 → 自己" },
     { "^(.+) → ALLY$", "%1 → 队友" },
     { "^(.+) → PARTY$", "%1 → 队伍" },
+    { "^Old rank on your bars: (.+)%. Drag in (.+) from your spellbook%.$", "动作条上有旧等级：%1。从法术书拖入%2。" },
+    { "^Old ranks on your bars: (%d+) spells%. See chat%.$", "动作条上有旧等级：%1 个法术。请看聊天框。" },
 })

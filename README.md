@@ -56,7 +56,7 @@ Only English has been tested in the game. The other languages are new: some wind
 
 - **/bbuddy** (or the old /dba) opens Settings. **/dba starter** shows the simple starting setup.
 - **/bbuddy news** shows what changed.
-- **/bb voice** turns voice alerts on or off. **/bbtrain** turns the trainer reminder on or off.
+- **/bb voice** turns voice alerts on or off. **/bbtrain** turns the trainer reminder on or off. **/bbrank** turns the old spell rank warning on or off.
 - **/dbapet** pet controls. **/dbaparty** party tools.
 - **/dbadebug** turns on logging and copies a report if something breaks.
 
@@ -74,6 +74,7 @@ Four free addons with one shared look. Use one, or all four.
 
 ## What's new
 
+- **1.7.0:** A one-time warning when your bars still have an older spell rank (`/bbrank` turns it off), and the trainer reminder now says it once per new level. Type `/reload` after updating.
 - **1.6.0:** A faint stance ghost for Warriors in the wrong stance, a `/bb dots` switch for the aggro dots, clearer nameplates, real alert names in Settings for every class, and more translations. Type `/reload` after updating.
 - **1.5.0:** Trinket icons under your bars, softer buff reminders, a Recklessness macro, a better Death Wish macro, and a trainer reminder that is kept per character. Type `/reload` after updating.
 - **1.4.0:** Reads your buffs in a fight through the game's Cooldown Manager, adds an ATTACK! reminder, a Shaman totem bar, Forever-correct Shaman cues and macros, a Flurry tracker and a target arrow. Fully restart WoW after updating.

@@ -2,6 +2,13 @@
 
 Every released version, newest first.
 
+## 1.7.0 (2026-12-05)
+
+- **Old rank warning.** After you learn a new spell rank, Battle Buddy tells you once if your action bars still have an older rank of that spell, so you can drag the new one in from your spellbook. It never changes your bars. Type `/bbrank` to turn it off.
+- **Trainer reminder once.** The class trainer reminder now says it once when you reach a new level, not again on every login or in town.
+
+Type `/reload` after updating.
+
 ## 1.6.0 (2026-12-02)
 
 - **Stance ghost (Warrior).** Sit in the wrong stance for 3 seconds in a fight and that stance's icon fills your screen, very faint, until you swap back. It never blocks a click. `/bb ghost off` turns it off; `/bb ghost 20` sets how visible it is (5 to 40).

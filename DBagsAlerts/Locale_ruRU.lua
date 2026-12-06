@@ -372,6 +372,8 @@ DBagsAlertsLocale:AddLocale("ruRU", {
     ["LOW HP: VICTORY RUSH"] = "МАЛО ЗДОРОВЬЯ: РАЖ",
     ["CHECK MELEE RANGE"] = "ПРОВЕРЬ ДИСТАНЦИЮ",
     ["CHECK STANCE / RAGE"] = "ПРОВЕРЬ СТОЙКУ / ЯРОСТЬ",
+    ["Old rank warning ON."] = "Предупреждение о старых рангах ВКЛ.",
+    ["Old rank warning OFF."] = "Предупреждение о старых рангах ВЫКЛ.",
 }, {
     { "^BUFF: (.+)$", "БАФФ: %1" },
     { "^OPEN: (.+)$", "НАЧАЛО: %1" },
@@ -381,4 +383,6 @@ DBagsAlertsLocale:AddLocale("ruRU", {
     { "^(.+) → SELF$", "%1 → СЕБЯ" },
     { "^(.+) → ALLY$", "%1 → СОЮЗНИК" },
     { "^(.+) → PARTY$", "%1 → ГРУППА" },
+    { "^Old rank on your bars: (.+)%. Drag in (.+) from your spellbook%.$", "Старый ранг на панелях: %1. Перетащите %2 из книги заклинаний." },
+    { "^Old ranks on your bars: (%d+) spells%. See chat%.$", "Старые ранги на панелях: %1 закл. Смотрите чат." },
 })

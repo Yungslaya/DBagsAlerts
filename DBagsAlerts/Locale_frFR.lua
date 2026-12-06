@@ -372,6 +372,8 @@ DBagsAlertsLocale:AddLocale("frFR", {
     ["LOW HP: VICTORY RUSH"] = "VIE FAIBLE : IVRESSE",
     ["CHECK MELEE RANGE"] = "VÉRIFIER LA PORTÉE",
     ["CHECK STANCE / RAGE"] = "VÉRIFIER POSTURE / RAGE",
+    ["Old rank warning ON."] = "Alerte ancien rang ACTIVÉE.",
+    ["Old rank warning OFF."] = "Alerte ancien rang DÉSACTIVÉE.",
 }, {
     { "^BUFF: (.+)$", "AMÉLIORATION : %1" },
     { "^OPEN: (.+)$", "OUVERTURE : %1" },
@@ -381,4 +383,6 @@ DBagsAlertsLocale:AddLocale("frFR", {
     { "^(.+) → SELF$", "%1 → SOI" },
     { "^(.+) → ALLY$", "%1 → ALLIÉ" },
     { "^(.+) → PARTY$", "%1 → GROUPE" },
+    { "^Old rank on your bars: (.+)%. Drag in (.+) from your spellbook%.$", "Ancien rang sur vos barres : %1. Glissez %2 depuis votre grimoire." },
+    { "^Old ranks on your bars: (%d+) spells%. See chat%.$", "Anciens rangs sur vos barres : %1 sorts. Voir le chat." },
 })
