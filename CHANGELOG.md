@@ -2,6 +2,13 @@
 
 Every released version, newest first.
 
+## 1.7.1 (2026-12-06)
+
+- **Range dots in combat.** The range dots keep working in combat when the game hides who your target is.
+- **Safer version alerts.** Only your group or guild can tell you a newer version is out, and odd messages are ignored.
+
+Type `/reload` after updating.
+
 ## 1.7.0 (2026-12-05)
 
 - **Old rank warning.** After you learn a new spell rank, Battle Buddy tells you once if your action bars still have an older rank of that spell, so you can drag the new one in from your spellbook. It never changes your bars. Type `/bbrank` to turn it off.

@@ -63,7 +63,9 @@ local function inCombat() return (InCombatLockdown and InCombatLockdown()) or fa
 local function popup(key, text)
     if inCombat() then state.pending[key] = text; return end
     local id = "NOTICE_" .. PREFIX .. "_" .. key
-    StaticPopupDialogs[id] = { text = text, button1 = OKAY or "Okay", timeout = 0, whileDead = true,
+    -- StaticPopup feeds .text into SetFormattedText, so escape any literal %.
+    local safeText = type(text) == "string" and text:gsub("%%", "%%%%") or ""
+    StaticPopupDialogs[id] = { text = safeText, button1 = OKAY or "Okay", timeout = 0, whileDead = true,
         hideOnEscape = true, preferredIndex = 3 }
     if StaticPopup_Show then StaticPopup_Show(id) end
 end
@@ -74,14 +76,42 @@ end
 
 -- ---------- 1. new version check ----------
 
-local function tellNewer(version)
-    if state.told[version] then return end
+local TRUSTED_CHANNELS = { GUILD = true, PARTY = true, RAID = true, INSTANCE_CHAT = true }
+
+local function validVersion(v)
+    return type(v) == "string" and v:match("^%d+%.%d+%.%d+$") ~= nil
+end
+
+local function sameName(a, b)
+    if type(a) ~= "string" or type(b) ~= "string" then return false end
+    a, b = a:lower(), b:lower()
+    if a == b then return true end
+    return a:match("^([^%-]+)") == b:match("^([^%-]+)")
+end
+
+local function trustedWhisper(sender)
+    if type(sender) ~= "string" or sender == "" then return false end
+    local short = sender:match("^([^%-]+)")
+    if UnitInParty and (UnitInParty(sender) or (short and UnitInParty(short))) then return true end
+    if UnitInRaid and (UnitInRaid(sender) or (short and UnitInRaid(short))) then return true end
+    if IsInGuild and IsInGuild() and GetNumGuildMembers and GetGuildRosterInfo then
+        local total = GetNumGuildMembers() or 0
+        for i = 1, total do
+            local name = GetGuildRosterInfo(i)
+            if sameName(name, sender) then return true end
+        end
+    end
+    return false
+end
+
+local function tellNewer(version, save)
+    if not validVersion(version) or state.told[version] then return end
     state.told[version] = true
     local n = store()
-    n.newest = version
+    if save ~= false then n.newest = version end
     say(version .. " is out (you have " .. tostring(mine) .. "). Update it in the CurseForge app.")
-    if n.popupFor ~= version then
-        n.popupFor = version
+    if n.popupFor ~= version and (not validVersion(n.popupFor) or newer(version, n.popupFor)) then
+        if save ~= false then n.popupFor = version end
         popup("update", NAME .. " " .. version .. " is out.\n\nYou have " .. tostring(mine) ..
             ".\nUpdate it in the CurseForge app.")
     end
@@ -104,13 +134,16 @@ local function announce()
 end
 
 local function heard(prefix, message, channel, sender)
-    prefix, message, sender = plain(prefix), plain(message), plain(sender)
+    prefix, message, channel, sender = plain(prefix), plain(message), plain(channel), plain(sender)
     if prefix ~= PREFIX or type(message) ~= "string" then return end
-    local version = message:match("^V:(.+)$")
+    local version = message:match("^V:(%d+%.%d+%.%d+)$")
     if not version or not mine then return end
+    local fromGroup = TRUSTED_CHANNELS[channel] == true
+    local fromWhisper = channel == "WHISPER" and trustedWhisper(sender)
+    if not (fromGroup or fromWhisper) then return end
     if newer(version, mine) then
-        tellNewer(version)
-    elseif newer(mine, version) and type(sender) == "string" and not state.replied[sender] then
+        tellNewer(version, fromGroup)
+    elseif fromGroup and newer(mine, version) and type(sender) == "string" and not state.replied[sender] then
         -- they are behind: tell them once, privately, so they get the notice too
         state.replied[sender] = true
         send("WHISPER", sender)
@@ -133,12 +166,12 @@ end
 -- "/bbuddy news" opens it again. Shared ornate news window for the addon family.
 
 local NEWS = {
+    { v = "1.7.1", date = "2026-12-06", items = { { "Range dots in combat", "The range dots keep working in combat when the game hides who your target is." }, { "Safer version alerts", "Only your group or guild can tell you a newer version is out, and odd messages are ignored." } }, notes = {  } },
     { v = "1.7.0", date = "2026-12-05", items = { { "Old rank warning", "After you learn a new spell rank, Battle Buddy tells you once if your action bars still have an older rank of that spell, so you can drag the new one in from your spellbook. It never changes your bars. Type |cffffffff/bbrank|r to turn it off." }, { "Trainer reminder once", "The class trainer reminder now says it once when you reach a new level, not again on every login or in town." } }, notes = {  } },
     { v = "1.6.0", date = "2026-12-02", items = { { "Stance ghost (Warrior)", "Sit in the wrong stance for 3 seconds in a fight and that stance's icon fills your screen, very faint, until you swap back. It never blocks a click. |cffffffff/bb ghost off|r turns it off; |cffffffff/bb ghost 20|r sets how visible it is (5 to 40)." }, { "Aggro dots switch", "|cffffffff/bb dots off|r hides the green, yellow and red aggro dots over enemy nameplates; |cffffffff/bb dots on|r brings them back. The Settings box is still there too." }, { "Clearer nameplates", "The aggro dot no longer covers the game's debuff icons, and the target arrow sits above the dot." }, { "Real alert names", "Settings, Alerts now shows real names (Evasion, War Stomp, Slice and Dice) for every class, not code words." }, { "More of it translated", "Settings and cue words now show in German, French, Spanish, Russian and Chinese too." } }, notes = {  } },
     { v = "1.5.0", date = "2026-12-01", items = { { "Trinket icons", "Your trinkets that have a Use show as big icons under your bars. Gold means ready to press. Dark with big seconds means cooling down, also after you swap a trinket. A trinket with no Use is not shown. |cffffffff/bb trinkets|r turns it off; |cffffffff/bb trinkets check|r shows what it can see. Move and resize it in Settings, Sizes, Trinkets." }, { "Softer buff reminders", "A missing buff now shows dim until you target an enemy, then goes bright. |cffffffff/bb soft off|r keeps them always bright." }, { "Recklessness macro", "|cffffffff/bb macros|r now makes |cffffd100BB Recklessness|r for Warriors: it goes to Berserker Stance first and uses both trinkets." }, { "Death Wish macro", "|cffffd100BB Death Wish|r now uses both trinket slots and no longer spams red error text. It says one joke line in /say each time Death Wish goes off." }, { "Trainer reminder per character", "A reminder for one character no longer shows on your other characters." }, { "Quieter TOTEMS FAR", "It only shows while you have a live enemy targeted." } }, notes = {  } },
     { v = "1.4.0", date = "2026-11-28", items = { { "Sees your buffs in a fight", "The game hides buffs from add-ons in combat. Battle Buddy now reads the game's own Cooldown Manager instead, so put the buffs you care about in it (Tracked Buffs or Tracked Bars). |cffffffff/bb cdm|r shows what it can see. A Settings box can make the Cooldown Manager invisible while Battle Buddy keeps reading it." }, { "ATTACK! reminder", "A big ATTACK! shows the moment you are fighting an enemy without auto-attacking (Warrior, Rogue, Paladin, Enhancement Shaman, Bear and Cat Druid). |cffffffff/bb attack|r turns it off." }, { "Shaman totem bar", "Your totems with time left, under your bars. A red FAR means you walked out of that totem's range, and TOTEMS FAR flashes in a fight. |cffffffff/bb totems|r turns it off; |cffffffff/bb totems check|r shows what it can see." }, { "Shaman cues fixed for Forever", "Rage of the Farseer, Water Shield, Fire Nova with a fire totem down, Flame Shock timing, and a STOP CAST Earth Shock. Cues for spells Forever does not have are gone." }, { "Shaman macros", "|cffffffff/bb macros|r now makes Stormstrike, shocks, Lightning Bolt, Chain Lightning, heal, shield, weapon and Ghost Wolf macros." }, { "Flurry tracker", "Warriors and Shamans see Flurry charges next to the next-spell cue (Flurry must be in the Cooldown Manager)." }, { "Target arrow", "A big gold arrow over your target's nameplate. Turn it off in Settings." }, { "Legacy picks update right away", "Ranks you click show at once (green until you press Apply Changes), points spent outside your build are listed, and every pick was rechecked against Method, Icy Veins, Wowhead and Mobalytics." }, { "New command: /bb", "All commands now start with |cffffffff/bb|r, and every macro is named \"BB <name>\". The old commands still work." } }, notes = {  } },
     { v = "1.3.1", date = "2026-11-21", items = { { "DoT timers stay on", "A DoT tile could go grey while the DoT was still on the mob. It happened when your pet's attack was dodged, parried or missed right after your cast. Fixed." }, { "No reminder on dying mobs", "The big DoT reminder now stays quiet when the mob is too low for the DoT to be worth it, the same as the small spell cues. Bosses, elites, dungeons and raids always get the reminder." } }, notes = {  } },
-    { v = "1.3.0", date = "2026-11-21", items = { { "New look", "The settings windows have a stone frame with gold corners, new fonts and red gold-edged buttons. Our other addons now look the same." }, { "Pet bars match", "The pet frame's bars use the same art and the same green as your own bars." }, { "New HUD font", "The HUD uses the same clean font as the windows." }, { "What's new window", "After an update, one window shows what changed, with a tab for each of our addons you have. Type |cffffffff/bbuddy news|r to see it again." }, { "DoT report", "With debug recording on, the debug report lists what the DoT timers saw. It helps us fix timer bugs faster." } }, notes = {  } },
 }                 -- { { v = "1.2.5", date = "...", items = { "..." }, notes = { "..." } }, ... } newest first
 local ICON = "Interface\\Icons\\INV_Shield_06"
 local SLASH_KEY, SLASH = "DBAGSALERTS", "/bbuddy"
@@ -445,7 +478,7 @@ f:SetScript("OnEvent", function(_, event, a, b, c, d)
         if chat.RegisterAddonMessagePrefix then pcall(chat.RegisterAddonMessagePrefix, PREFIX) end
     elseif event == "PLAYER_LOGIN" then
         local n = store()
-        if n.newest and newer(n.newest, mine) then
+        if validVersion(n.newest) and newer(n.newest, mine) then
             if C_Timer then C_Timer.After(12, function() tellNewer(n.newest) end) end
         else
             n.newest = nil

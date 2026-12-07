@@ -130,7 +130,7 @@ function DRU.partScale(key)
 end
 -- Where a piece was moved to is kept per layout: the Suite layout has its own set ("suite_" in front), so a
 -- place tuned for the floating HUD never drags a piece out of the suite block, and the other way round.
--- Sizes are shared. Without the partner add-on this is always the plain key.
+-- Sizes are shared. Without another add-on using BattleBuddyHUD this is always the plain key.
 function DRU.pk(key)
     if DRU.suiteOn and DRU.suiteOn() then return "suite_" .. key end
     return key
@@ -4189,7 +4189,7 @@ updateRange = function()
                     if okA and plain(atk, true) and not plain(dead, false) then
                         local d = pool[p]
                         if not d then d = newDot(); pool[p] = d end
-                        if colorDot(d, u, UnitIsUnit(u, "target") == true) and pin(d, p, true) then
+                        if colorDot(d, u, plain(UnitIsUnit(u, "target"), false) == true) and pin(d, p, true) then
                             used[p] = true
                         end
                     end
@@ -4820,7 +4820,7 @@ do   -- Shared floating HUD: class/form-specific timers, no enclosing panel.
         ["Corruption"] = 0.1, ["Immolate"] = 0.1, ["Siphon Life"] = 0.1,
         ["Faerie Fire"] = 0.1, ["Faerie Fire (Feral)"] = 0.1 }
     local function setRefreshGlow(f, want)
-        want = want and DB.glow ~= false and not rawget(f, "quiet") or false   -- quiet: the Suite layout says the partner add-on asks for this one
+        want = want and DB.glow ~= false and not rawget(f, "quiet") or false   -- quiet: the Suite layout says another add-on shows this one
         if f.refreshWanted == want then return end
         f.refreshWanted = want
         if want then f.refreshGlow:Show(); f.refreshPulse:Play()
@@ -6209,7 +6209,7 @@ do   -- cursor ring (own block: Lua's 200 top-level locals limit)
 end   -- cursor ring
 
 do   -- next-button partner (own block: Lua's 200 top-level locals limit)
-    -- A partner add-on (not released) can show the next button to press. With both
+    -- Another add-on can show the next button to press through BattleBuddyHUD. With both
     -- loaded, two next buttons flash side by side. One setting, "Suite layout: On / Off"
     -- (saved as DB.suiteMode), picks who shows it:
     --   "bb"  = Off: Battle Buddy shows its own cues (the default, nothing changes)
@@ -6308,7 +6308,7 @@ do   -- next-button partner (own block: Lua's 200 top-level locals limit)
         return true
     end
 
-    -- The small public table the partner addon talks to.
+    -- The small public table other add-ons can talk to.
     BattleBuddyHUD = {
         -- "bb" (Suite layout off) or "suite" (on)
         GetMode = mode,
@@ -8919,7 +8919,7 @@ local function buildSettings()
     check(display,"locked","Lock HUD position","Uncheck to drag the HUD.")
     check(display,"stack","Large spell cue","Show one clear next-spell cue.")
     check(display,"names","Spell names","Show the spell name below the cue.")
-    -- only with the partner add-on loaded: its button in the middle, Battle Buddy's pieces around it
+    -- only when another add-on uses BattleBuddyHUD: its button in the middle, Battle Buddy's pieces around it
     if type(DBagsAlertsState.partner)=="table" then
         button(display,"suiteMode",DRU.suiteLabel(),DRU.suiteCycle)
         slider(display,"suiteAlpha","Suite layout opacity",20,100,5,"%d%%",function() return math.floor((DB.suiteAlpha or 1)*100+0.5) end,function(v) DB.suiteAlpha=v/100 end)
@@ -9211,7 +9211,7 @@ SlashCmdList.DBAGSALERTS = function(msg)
         layout()
         say(DB.lux and "floating layout on. /bb oldlook to go back." or "previous layout on. /bb newlook for the floating one.")
     elseif (cmd == "suite" or cmd == "next") and DRU.suiteSlash(rest, cmd) then
-        -- handled (only with the partner add-on loaded; without it this falls to the help list)
+        -- handled (only when another add-on uses BattleBuddyHUD; without it this falls to the help list)
     elseif cmd == "test" then
         testUntil = GetTime() + 8; say("preview on.")
     elseif cmd == "scale" and tonumber(rest) then

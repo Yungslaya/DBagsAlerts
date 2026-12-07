@@ -74,6 +74,7 @@ Four free addons with one shared look. Use one, or all four.
 
 ## What's new
 
+- **1.7.1:** Range dots keep working in combat, and version alerts only come from your group or guild. /reload after updating.
 - **1.7.0:** A one-time warning when your bars still have an older spell rank (`/bbrank` turns it off), and the trainer reminder now says it once per new level. Type `/reload` after updating.
 - **1.6.0:** A faint stance ghost for Warriors in the wrong stance, a `/bb dots` switch for the aggro dots, clearer nameplates, real alert names in Settings for every class, and more translations. Type `/reload` after updating.
 - **1.5.0:** Trinket icons under your bars, softer buff reminders, a Recklessness macro, a better Death Wish macro, and a trainer reminder that is kept per character. Type `/reload` after updating.
