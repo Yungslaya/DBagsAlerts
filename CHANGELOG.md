@@ -2,6 +2,14 @@
 
 Every released version, newest first.
 
+## 1.7.2 (2026-12-07)
+
+- **Rogue spec builders.** The strike cue shows Mutilate for Assassination and Hemorrhage for Subtlety, and Subtlety gets a Rupture cue at 4+ combo points.
+- **Mage spec fixes.** Arcane is found even with Pyroblast, Fire fills with Fireball (Frostfire Bolt only for the Frostfire build), and a new Arcane Wrath cue.
+- **Lightning Mastery.** Elemental Shaman cues work with the renamed Lightning Mastery.
+
+Type `/reload` after updating.
+
 ## 1.7.1 (2026-12-06)
 
 - **Range dots in combat.** The range dots keep working in combat when the game hides who your target is.

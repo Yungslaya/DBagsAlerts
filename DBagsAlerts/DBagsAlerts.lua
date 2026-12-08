@@ -606,7 +606,7 @@ DRU.CDM_CARE = {
     MAGE = { { "Mana Shield" }, { "Fingers of Frost", with = "Ice Lance", gone = false },
              { "Missile Barrage", with = "Arcane Missiles", gone = false },
              { "Heating Up", with = "Pyroblast", stacks = 3, gone = false } },
-    ROGUE = { { "Slice and Dice" } },
+    ROGUE = { { "Slice and Dice" }, { "Rupture", t = true, part = { 0.1 } } },
     PRIEST = { { "Shadow Word: Pain", t = true, part = { 0.1 } }, { "Devouring Plague", t = true, part = { 0.1 } } },
 }
 
@@ -2291,13 +2291,47 @@ do
     end
 
     ---------------------------------------------------------------- Mage
+    -- Arcane Blast stacks on the player: a number when readable, nil when the game hides it
+    function DRU.blastStacks()
+        -- the game may hide auras in combat by answering "none": then we don't know
+        if C_Secrets and C_Secrets.ShouldAurasBeSecret then
+            local ok, hidden = pcall(C_Secrets.ShouldAurasBeSecret)
+            if not ok or hidden then return nil end
+        end
+        local n = 0
+        for _, f in ipairs({ "HARMFUL", "HELPFUL" }) do
+            local ok, d = pcall(C_UnitAuras.GetAuraDataBySpellName, "player", "Arcane Blast", f)
+            if not ok or secret(d) then return nil end
+            if type(d) == "table" then
+                local a = plain(d.applications)
+                if type(a) ~= "number" then return nil end
+                n = math.max(n, a)
+            end
+        end
+        return n
+    end
+    -- the Frostfire build takes Fingers of Frost (talent 400647) and Shatter (11170) (Wowhead Fire, Dec 5 2026)
+    function DRU.frostfire()
+        if DRU.passive["Fingers of Frost"] or DRU.passive["Shatter"] then return true end
+        local known = (C_SpellBook and C_SpellBook.IsSpellKnown) or IsPlayerSpell
+        if not known then return false end
+        for _, id in ipairs({ 400647, 11170 }) do
+            local ok, has = pcall(known, id)
+            if ok and has == true then return true end
+        end
+        return false
+    end
     local function mageSpec()
+        -- Arcane first: the usual Arcane build also takes Pyroblast (Wowhead/Icy Veins/Method, Dec 2026)
+        if spell["Arcane Wrath"] or spell["Arcane Power"] or spell["Arcane Barrage"] then return "Arcane" end
         if spell["Pyroblast"] or spell["Combustion"] then return "Fire" end
-        if spell["Arcane Barrage"] or spell["Arcane Power"] then return "Arcane" end
         return "Frost"
     end
     local MAGE_FILL = {
-        Fire = { "Scorch", "Fireball", "Frostbolt" },
+        -- Scorch is upkeep only. Deep Fire fills with Fireball; only the Frostfire build (it takes
+        -- Fingers of Frost) uses Frostfire Bolt, which every mage learns at 40 (Wowhead Fire, Dec 5 2026)
+        Fire = { "Fireball", "Frostfire Bolt", "Scorch", "Frostbolt" },
+        Frostfire = { "Frostfire Bolt", "Fireball", "Scorch", "Frostbolt" },
         Arcane = { "Arcane Blast", "Arcane Missiles", "Frostbolt", "Fireball" },
         Frost = { "Frostbolt", "Fireball" },
     }
@@ -2333,13 +2367,25 @@ do
         { key = "mBlast", row = 2, label = "FIRE BLAST", icon = "Fire Blast",
           test = function(st)
               fight(st); can(st, "Fire Blast")
-              -- Fire: on cooldown to build Heating Up. Others: to finish a dying enemy.
-              if mageSpec() ~= "Fire" then DRU.needUnitHP(st, "target", 25, true, true) end
+              -- Fire and Arcane (it takes Pyroblast): on cooldown to build Heating Up. Frost: to finish a dying enemy.
+              if mageSpec() == "Frost" then DRU.needUnitHP(st, "target", 25, true, true) end
+          end },
+        -- Arcane Fire build (Pyroblast): Arcane Blast to 4 stacks, then Arcane Wrath. Full Arcane:
+        -- Wrath whenever it is ready (Wowhead Arcane, Dec 7 2026). Stacks hidden: show Wrath when ready.
+        { key = "mWrath", row = 2, label = "ARCANE WRATH", icon = "Arcane Wrath",
+          test = function(st)
+              fight(st); can(st, "Arcane Wrath")
+              if spell["Arcane Blast"] and spell["Pyroblast"] then
+                  local n = DRU.blastStacks()
+                  if n then need(st, n >= 4) end
+              end
           end },
         { key = "mFill", row = 2, label = "CAST", icon = "Frostbolt",
           test = function(st)
               fight(st)
-              local name = firstKnown(MAGE_FILL[mageSpec()])
+              local sp = mageSpec()
+              if sp == "Fire" and DRU.frostfire() then sp = "Frostfire" end
+              local name = firstKnown(MAGE_FILL[sp])
               need(st, name)
               if not st.ok then return end
               need(st, usable(name))
@@ -2434,6 +2480,15 @@ do
           end },
         { key = "rRiposte", row = 2, label = "RIPOSTE", icon = "Riposte",
           test = function(st) fight(st); can(st, "Riposte") end },
+        -- Subtlety (Hemorrhage or Death Mark): keep Rupture up at 4+ points (every Sub guide; Hemorrhage
+        -- makes it 40% stronger since Dec 7 2026)
+        { key = "rRupture", row = 2, label = "RUPTURE", icon = "Rupture",
+          test = function(st)
+              fight(st); need(st, spell["Rupture"] and (spell["Hemorrhage"] or spell["Death Mark"]))
+              DRU.needCP(st, 4); DRU.needDot(st, "Rupture", 0.1)
+              need(st, usable("Rupture"))
+              if not ctx.elite then needTargetAbove(st, 30) end
+          end },
         { key = "rSlice", row = 2, label = "SLICE AND DICE", icon = "Slice and Dice",
           test = function(st)
               -- only when the fight will last: an elite, a second enemy, or a healthy target
@@ -2443,8 +2498,16 @@ do
           end },
         { key = "rEvis", row = 2, label = "EVISCERATE", icon = "Eviscerate",
           test = function(st) fight(st); need(st, spell["Eviscerate"]); DRU.needCP(st, 5); need(st, usable("Eviscerate")) end },
+        -- the spec's builder: Mutilate (Assassination), Hemorrhage (Subtlety), else Sinister Strike
         { key = "rStrike", row = 2, label = "SINISTER STRIKE", icon = "Sinister Strike",
-          test = function(st) fight(st); need(st, spell["Sinister Strike"]); need(st, usable("Sinister Strike")) end },
+          test = function(st)
+              fight(st)
+              local name = firstKnown({ "Mutilate", "Hemorrhage", "Sinister Strike" })
+              need(st, name)
+              if not st.ok then return end
+              need(st, usable(name))
+              return name, name:upper()
+          end },
 
         { key = "rPoison", row = 2, label = "POISON YOUR WEAPONS", icon = "Poisons",
           test = function(st) need(st, calm() and spell["Poisons"] and weaponBare()) end },
@@ -2457,7 +2520,7 @@ do
 
     ---------------------------------------------------------------- Shaman
     local function elemental()
-        return (DRU.passive["Elemental Focus"] or spell["Elemental Mastery"]) and not spell["Stormstrike"]
+        return (DRU.passive["Elemental Focus"] or spell["Lightning Mastery"] or spell["Elemental Mastery"]) and not spell["Stormstrike"]
     end
     -- Call of Flame makes Flame Shock burn longer (12 sec, 21 with all 3 points). The real length
     -- is learned the first time the game shows the burn; until then, if the spell text still says
@@ -2632,13 +2695,13 @@ SPOT.PRIEST = { danger = { "priestHeal", "pShield", "pSelfHeal" },
     next = { "priestDamage", "pWand", "pPain", "pPlague", "pBlast", "pFill" },
     buff = { "priestBuff" }, extra = { "lowmana" } }
 SPOT.MAGE = { danger = { "mBarrier", "mShield", "mNova" },
-    next = { "mWand", "mLance", "mMissiles", "mPyro", "mBlast", "mFill" },
+    next = { "mWand", "mLance", "mPyro", "mMissiles", "mBlast", "mWrath", "mFill" },
     buff = { "mInt", "mArmor" }, extra = { "lowmana" } }
 SPOT.HUNTER = { danger = { "hMend", "hFeign" },
     next = { "hMark", "hRaptor", "hSting", "hHawk", "hMulti", "hAimed", "hArcane" },
     buff = { "hPet", "hAspect" }, extra = { "lowmana" } }
 SPOT.ROGUE = { danger = { "rEvasion" },
-    next = { "rStealth", "rOpen", "rRiposte", "rSlice", "rEvis", "rStrike" },
+    next = { "rStealth", "rOpen", "rRiposte", "rRupture", "rSlice", "rEvis", "rStrike" },
     buff = { "rPoison" }, extra = { "rFlurry", "rRush" } }
 SPOT.SHAMAN = { danger = { "sHeal", "sKick" },
     next = { "sStorm", "sMael", "sFlame", "sChain", "sBolt", "sEarth", "sNova" },
@@ -3120,7 +3183,7 @@ local CLASS_CDS = {
 CLASS_CDS.MAGE = { "Frost Nova", "Blink", "Counterspell", "Ice Barrier", "Ice Block", "Evocation", "Cold Snap", "Presence of Mind", "Combustion", "Arcane Power" }
 CLASS_CDS.HUNTER = { "Feign Death", "Disengage", "Intimidation", "Bestial Wrath", "Rapid Fire", "Deterrence", "Scatter Shot", "Concussive Shot" }
 CLASS_CDS.ROGUE = { "Kick", "Gouge", "Evasion", "Sprint", "Vanish", "Blade Flurry", "Adrenaline Rush", "Kidney Shot", "Blind" }
-CLASS_CDS.SHAMAN = { "Earth Shock", "Stormstrike", "Grounding Totem", "Elemental Mastery", "Nature's Swiftness", "Rage of the Farseer" }
+CLASS_CDS.SHAMAN = { "Earth Shock", "Stormstrike", "Grounding Totem", "Lightning Mastery", "Nature's Swiftness", "Rage of the Farseer" }
 CLASS_CDS.PRIEST = { "Fade", "Psychic Scream", "Desperate Prayer", "Inner Focus", "Power Infusion", "Penance", "Prayer of Mending" }
 for _, list in pairs(CLASS_CDS) do
     for _, n in ipairs(DRU.RACIAL_CDS or {}) do list[#list + 1] = n end
@@ -6756,7 +6819,7 @@ DRU.attackBuild = function()
         if not MELEE[CLASS] then return false end
         if CLASS == "DRUID" then return ctx.form == "cat" or ctx.form == "bear" end
         if CLASS == "SHAMAN" then      -- Elemental casts from range
-            return not ((DRU.passive["Elemental Focus"] or spell["Elemental Mastery"]) and not spell["Stormstrike"])
+            return not ((DRU.passive["Elemental Focus"] or spell["Lightning Mastery"] or spell["Elemental Mastery"]) and not spell["Stormstrike"])
         end
         return true
     end
