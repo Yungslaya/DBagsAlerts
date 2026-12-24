@@ -173,7 +173,8 @@ end
 
 for k, v in pairs({ ["Moonfire"] = 12, ["Insect Swarm"] = 12, ["Rake"] = 9, ["Rip"] = 12,
     ["Faerie Fire"] = 40, ["Faerie Fire (Feral)"] = 40, ["Demoralizing Roar"] = 30, ["Thorns"] = 600,
-    ["Mark of the Wild"] = 1800, ["Gift of the Wild"] = 3600, ["Rejuvenation"] = 12 }) do
+    ["Mark of the Wild"] = 1800, ["Gift of the Wild"] = 3600, ["Rejuvenation"] = 12,
+    ["Regrowth"] = 21, ["Renew"] = 15 }) do
     DEFAULT_DURATION[k] = v
 end
 for k, v in pairs({ ["Corruption"] = 18, ["Bane of Agony"] = 24, ["Curse of Agony"] = 24, ["Immolate"] = 15,
@@ -3851,6 +3852,9 @@ end
 local function safeAlpha(f, v)
     if not pcall(f.SetAlpha, f, v) then f:SetAlpha(1) end
 end
+-- the same readers for HealFrames.lua (healing icons on the group frames)
+DRU.healKit = { spell = spell, need = need, needAlpha = needAlpha, ready = ready, usable = usable,
+    aura = DRU.kit.aura, durationOf = durationOf, proc = function(...) return DRU.proc(...) end }
 
 -- Says a danger alert out loud with the game's text-to-speech. Returns true when it was spoken.
 -- The game changed how SpeakText is called between versions, so both ways are tried.
@@ -8714,6 +8718,12 @@ local PALADIN_MACROS = {
       "Mouseover Hammer of Justice (stops casts)." },
     { "PP LoH", "#showtooltip Lay on Hands\n/cast [@mouseover,help,nodead][@player] Lay on Hands",
       "Lay on Hands on mouseover friend, or you." },
+    { "PP Flash", "#showtooltip Flash of Light\n/cast [@mouseover,help,nodead][help,nodead][@player] Flash of Light",
+      "Flash of Light on mouseover friend, target, or you.", known = "Flash of Light" },
+    { "PP Holy Light", "#showtooltip Holy Light\n/cast [@mouseover,help,nodead][help,nodead][@player] Holy Light",
+      "Holy Light on mouseover friend, target, or you.", known = "Holy Light" },
+    { "PP Shock", "#showtooltip Holy Shock\n/cast [@mouseover,help,nodead][help,nodead][harm,nodead][@player] Holy Shock",
+      "Holy Shock: heals a mouseover friend, or hits your enemy.", known = "Holy Shock" },
     { "PP BoP", "#showtooltip Blessing of Protection\n/cast [@mouseover,help,nodead][] Blessing of Protection",
       "Blessing of Protection on mouseover friend." },
     { "PP Freedom", "#showtooltip Blessing of Freedom\n/cast [@mouseover,help,nodead][@player] Blessing of Freedom",
@@ -8751,6 +8761,8 @@ local CLASS_MACROS = { WARRIOR = WARRIOR_MACROS, PALADIN = PALADIN_MACROS, DRUID
     { "PD Rejuv", "#showtooltip Rejuvenation\n/cast [@mouseover,help,nodead][@player] Rejuvenation", "Rejuvenation on mouseover friend, or you." },
     { "PD Regrowth", "#showtooltip Regrowth\n/cast [@mouseover,help,nodead][@player] Regrowth", "Regrowth on mouseover friend, or you." },
     { "PD Swiftmend", "#showtooltip Swiftmend\n/cast [@mouseover,help,nodead][@player] Swiftmend", "Swiftmend on mouseover friend, or you." },
+    { "PD Swift Heal", "#showtooltip Nature's Swiftness\n/cast Nature's Swiftness\n/cast [@mouseover,help,nodead][@player] Healing Touch",
+      "Nature's Swiftness + Healing Touch on mouseover friend, or you.", known = "Nature's Swiftness" },
     { "PD Mark", "#showtooltip Mark of the Wild\n/cast [@mouseover,help,nodead][@player] Mark of the Wild", "Mark of the Wild on mouseover friend, or you." },
     { "PD Thorns", "#showtooltip Thorns\n/cast [@mouseover,help,nodead][@player] Thorns", "Thorns on mouseover friend (tank), or you." },
     { "PD Innervate", "#showtooltip Innervate\n/cast [@mouseover,help,nodead][@player] Innervate", "Innervate on mouseover healer, or you." },
@@ -8842,6 +8854,14 @@ CLASS_MACROS.SHAMAN = {
           local h = spell["Lesser Healing Wave"] and "Lesser Healing Wave" or "Healing Wave"
           return "#showtooltip " .. h .. "\n/cast [@mouseover,help,nodead][@player] " .. h
       end, "Heal your mouseover friend, or you." },
+    { "PS Wave", "#showtooltip Healing Wave\n/cast [@mouseover,help,nodead][@player] Healing Wave",
+      "Healing Wave on mouseover friend, or you.", known = "Riptide" },
+    { "PS Riptide", "#showtooltip Riptide\n/cast [@mouseover,help,nodead][@player] Riptide",
+      "Riptide on mouseover friend, or you.", known = "Riptide" },
+    { "PS Chain Heal", "#showtooltip Chain Heal\n/cast [@mouseover,help,nodead][@player] Chain Heal",
+      "Chain Heal on mouseover friend, or you.", known = "Riptide" },
+    { "PS Swift Heal", "#showtooltip Nature's Swiftness\n/cast Nature's Swiftness\n/cast [@mouseover,help,nodead][@player] Healing Wave",
+      "Nature's Swiftness + Healing Wave on mouseover friend, or you.", known = "Nature's Swiftness" },
     { "PS Shield", function()
           local h = spell["Water Shield"] and "Water Shield" or "Lightning Shield"
           return "#showtooltip " .. h .. "\n/cast " .. h
@@ -8882,6 +8902,9 @@ makeMacros = function()
     if InCombatLockdown() then say("can't create macros in combat.") return end
     if not (CreateMacro and EditMacro and GetMacroIndexByName) then say("macros unavailable.") return end
     local made, updated, failed = 0, 0, 0
+    local mine = {}         -- healing macros wait until you know the spell
+    for _, m in ipairs(list) do if not m.known or spell[m.known] then mine[#mine + 1] = m end end
+    list = mine
     for _, m in ipairs(list) do
         local name, body = m[1], m[2]
         if type(body) == "function" then body = body() end   -- some macros depend on talents
@@ -9050,6 +9073,10 @@ function BattleBuddyBurst(start, quiet)
     local cast = DRU.classCastAt and DRU.classCastAt["Death Wish"]
     if type(cast) == "number" and cast > B.cast then B.cast = cast end
     if not spell["Death Wish"] or now - B.cast < 175 or now - B.said < 60 then return end
+    -- the game blocks addon chat lines in some fights (dungeon bosses): skip the joke instead of an error
+    local lock = C_ChatInfo and C_ChatInfo.InChatMessagingLockdown
+    local okL, locked = pcall(lock or function() return false end)
+    if not okL or secret(locked) or locked then return end
     B.said = now
     local send = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
     if send then pcall(send, B.lines[math.random(#B.lines)], "SAY") end
@@ -9370,6 +9397,18 @@ local function buildSettings()
         if CLASS=="PALADIN" then check(thresholds,"tank","Tank mode","Use tank buff reminders.") end
     end
     local group=page("group","Group")
+    if DBagsAlertsState.healFrames and DBagsAlertsState.healFrames.chart then
+        local heals=DBagsAlertsState.healFrames
+        local function get(k) return function() return heals.config()[k] end end
+        local function set(k) return function(v) heals.config()[k]=v;heals.update() end end
+        check(group,"healFrames","Healing icons on group frames","Healers: each friend's frame shows a heal that fits their health. You cast it yourself. Friends don't need Battle Buddy.",get("enabled"),set("enabled"))
+        check(group,"healLeft","Healing icons on the left side","Uncheck for the right side.",get("left"),set("left"))
+        slider(group,"healSize","Healing icon size",14,48,2,"%d px",get("size"),set("size"))
+        slider(group,"healDanger","Red icon: health under",15,60,5,"%d%%",get("danger"),set("danger"))
+        slider(group,"healHurt","Gold icon: health under",40,90,5,"%d%%",get("hurt"),set("hurt"))
+        slider(group,"healLight","Green icon: health under",50,100,5,"%d%%",get("light"),set("light"))
+        button(group,"healSample","Show sample healing icons",function() if not heals.sample() then say("Join a group first.") end end)
+    end
     button(group,"healer","Healer checks",function() if DBagsAlertsState.openHealerSettings then DBagsAlertsState.openHealerSettings() end end)
     button(group,"party","Party cooldowns",function() if DBagsAlertsState.openPartyDefensives then DBagsAlertsState.openPartyDefensives() end end)
     button(group,"groupRange","Group distance warning",function() if DBagsAlertsState.openGroupRange then DBagsAlertsState.openGroupRange() end end)

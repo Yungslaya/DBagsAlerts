@@ -2,6 +2,18 @@
 
 Every released version, newest first.
 
+## 1.9.0 (2026-12-24)
+
+Healers get help right on their group frames.
+
+- **Healing icons on group frames.** On a Priest, Druid, Shaman or Paladin, a small spell icon sits on each party and raid frame and shows the heal that fits that person's health. The edge is red, gold or green for how hurt they are. You pick the target and press the button yourself.
+- **Works alone.** Nobody else in your group needs the addon.
+- **Yours to set.** Settings > Group has the size, the side, the health steps, a sample button and an off switch.
+- **Healing macros.** The macro list has new heals that go to the person under your mouse, for spells you know.
+- **No more blocked chat message.** The Death Wish line stays quiet in fights where the game blocks addon chat.
+
+Fully restart WoW after updating.
+
 ## 1.8.0 (2026-12-24)
 
 Cues brought up to date with the December class changes.

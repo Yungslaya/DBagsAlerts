@@ -3,7 +3,7 @@
 ## Title: |cffff7d0aBattle|r Buddy
 ## Notes: Battle Buddy: alerts, bars and helpers for all nine classes. Was DBagsAlerts. Type /bbuddy
 ## Author: Yungslaya
-## Version: 1.8.0
+## Version: 1.9.0
 ## SavedVariables: DBagsAlertsDB
 
 EmporiumTheme.lua
@@ -19,6 +19,7 @@ WandTimer.lua
 HealerMana.lua
 PartyCooldowns.lua
 PartyDefensives.lua
+HealFrames.lua
 GroupRange.lua
 FollowBuddy.lua
 PetPanel.lua
