@@ -2,6 +2,23 @@
 
 Every released version, newest first.
 
+## 1.8.0 (2026-12-24)
+
+Cues brought up to date with the December class changes.
+
+- **Arms Warrior cues.** Spearing Strike, Overpower, Mortal Strike, Execute and Slam in order, a Rend reminder, Sweeping Strikes on 2 or more enemies and Whirlwind on 3 or more.
+- **Shadow Priest cues.** Shadow Word: Death comes after Mind Blast, no cue cuts your Mind Flay short, and you get a Shadowform reminder before a pull.
+- **Discipline Penance sooner.** Penance shows at 75% health, since its healing was doubled.
+- **Rogue finishers.** New Shank and Death Mark cues, Slice and Dice from 1 combo point, Eviscerate at 4 with Mutilate, and Garrote as the opener on elites.
+- **Off-hand poison reminder.** The poison reminder checks both weapons.
+- **Druid Starfire and Maul.** Starfire shows when Eclipse is up. Maul shows at 35 rage on one enemy and 50 on packs. Swipe shows on enemies that cannot bleed.
+- **Destruction Warlock order.** With Shadow and Flame, missing damage-over-time spells come before Conflagrate and Shadowburn.
+- **Hunter shots.** New Sniper Shot cue, and Arcane Shot is part of the rotation at level 60.
+- **Shaman order.** Flame Shock comes before Stormstrike, and Elemental gets a Lightning Mastery cue.
+- **Paladin reminders.** Righteous Fury warns at 5 minutes left before a pull, and Oath of Light reminds you in a group.
+
+Type `/reload` after updating.
+
 ## 1.7.2 (2026-12-07)
 
 - **Rogue spec builders.** The strike cue shows Mutilate for Assassination and Hemorrhage for Subtlety, and Subtlety gets a Rupture cue at 4+ combo points.

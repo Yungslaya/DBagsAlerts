@@ -74,6 +74,7 @@ Four free addons with one shared look. Use one, or all four.
 
 ## What's new
 
+- **1.8.0:** Cues follow the December class changes: a full Arms Warrior order, plus new Rogue, Shadow Priest, Druid, Hunter, Shaman, Warlock and Paladin cues. /reload after updating.
 - **1.7.2:** Rogue and Mage cues follow your spec (Mutilate, Hemorrhage, Rupture, Fireball, Arcane Wrath), and Elemental works with Lightning Mastery. /reload after updating.
 - **1.7.1:** Range dots keep working in combat, and version alerts only come from your group or guild. /reload after updating.
 - **1.7.0:** A one-time warning when your bars still have an older spell rank (`/bbrank` turns it off), and the trainer reminder now says it once per new level. Type `/reload` after updating.

@@ -590,6 +590,7 @@ DRU.CDM_CARE = {
         { "Moonfire", t = true, part = { 0.3 } }, { "Insect Swarm", t = true, part = { 0.3 } },
         { "Rake", t = true }, { "Rip", t = true },
         { "Faerie Fire", t = true, part = { 0.1 } }, { "Faerie Fire (Feral)", t = true, part = { 0.1 } },
+        { "Eclipse", with = "Starfire", gone = false },
     },
     WARLOCK = {
         { "ARMOR", label = "Armor", group = "known", sec = { 60 } },
@@ -1044,7 +1045,10 @@ DRU.tankOnly = function(st) need(st, not DRU.warDps()) end   -- (no new top-leve
 -- Arms (Mortal Strike, or Sweeping Strikes without Bloodthirst) lives in Battle Stance: Overpower,
 -- Sweeping Strikes and Rend need it (Icy Veins / Wowhead Forever Arms guides). Fury lives in Berserker.
 DRU.warArms = function()
-    return CLASS == "WARRIOR" and (spell["Mortal Strike"] or (spell["Sweeping Strikes"] and not spell["Bloodthirst"])) and true or false
+    -- Mortal Strike can stay in the spellbook without the talent (Blizzard, Nov 23 2026), so a Warrior
+    -- with Bloodthirst is Fury whatever else the book says.
+    return CLASS == "WARRIOR" and not spell["Bloodthirst"]
+        and (spell["Mortal Strike"] or spell["Sweeping Strikes"]) and true or false
 end
 -- the stance the damage macros go back to
 DRU.dpsStance = function()
@@ -1220,7 +1224,8 @@ local WARRIOR_ALERTS = {
       end },
     { key = "rend", row = 2, label = "REND", icon = "Rend",
       test = function(st)
-          DRU.tankOnly(st)
+          -- tanks, and Arms: Bloodthrill lets your swings on a bleeding enemy light Overpower
+          need(st, not DRU.warDps() or DRU.warArms())
           need(st, ctx.combat and ctx.hostile and not ctx.bleedImmune)
           if not st.ok then return end
           local at = rendAt[targetKey()]
@@ -1256,6 +1261,8 @@ local WARRIOR_ALERTS = {
     { key = "fWhirl", row = 2, label = "WHIRLWIND", icon = "Whirlwind",
       test = function(st)
           need(st, DRU.warDps() and ctx.combat and ctx.hostile and spell["Whirlwind"])
+          -- Arms leaves Battle Stance for it only on 3 or more (Icy Veins Arms, Dec 17 2026)
+          need(st, not DRU.warArms() or (ctx.enemies or 0) >= 3)
           need(st, ready("Whirlwind")); need(st, usable("Whirlwind"))
       end },
     { key = "fBlood", row = 2, label = "BLOODTHIRST", icon = "Bloodthirst",
@@ -1265,11 +1272,36 @@ local WARRIOR_ALERTS = {
       end },
     { key = "fOver", row = 2, label = "OVERPOWER", icon = "Overpower",
       test = function(st)
-          -- Only when the game lights the button (the target dodged) and rage is low (under 25).
+          -- Only when the game lights the button (a dodge, or Bloodthrill). Fury: also under 25 rage.
           need(st, DRU.warDps() and ctx.combat and ctx.hostile and spell["Overpower"])
           need(st, (DRU.classGlow and DRU.classGlow["Overpower"]) or plain(usable("Overpower")) == true)
           need(st, ready("Overpower"))
-          needRage(st, 25, true)
+          if not DRU.warArms() then needRage(st, 25, true) end
+      end },
+    -- ARMS (Icy Veins Arms rotation Dec 17 2026, Wowhead Arms rotation Dec 21 2026). Rend, then Spearing
+    -- Strike (gives 15 rage since Dec 15), Overpower, Mortal Strike, Execute, Slam. Packs: Sweeping Strikes.
+    { key = "aSpear", row = 2, label = "SPEARING STRIKE", icon = "Spearing Strike",
+      test = function(st)
+          need(st, DRU.warDps() and ctx.combat and ctx.hostile and spell["Spearing Strike"])
+          need(st, ready("Spearing Strike")); need(st, usable("Spearing Strike"))
+          needRage(st, DRU.warArms() and 81 or 25, true)      -- it makes rage: not when you are full
+      end },
+    { key = "aMortal", row = 2, label = "MORTAL STRIKE", icon = "Mortal Strike",
+      test = function(st)
+          need(st, DRU.warDps() and DRU.warArms() and ctx.combat and ctx.hostile and spell["Mortal Strike"])
+          need(st, ready("Mortal Strike")); need(st, usable("Mortal Strike"))
+      end },
+    { key = "aSlam", row = 2, label = "SLAM", icon = "Slam",
+      test = function(st)
+          need(st, DRU.warDps() and DRU.warArms() and ctx.combat and ctx.hostile and spell["Slam"])
+          need(st, not DRU.kit.moving())                      -- it has a cast time
+          need(st, ready("Slam")); need(st, usable("Slam"))
+      end },
+    { key = "aSweep", row = 2, label = "SWEEPING STRIKES", icon = "Sweeping Strikes",
+      test = function(st)
+          need(st, DRU.warDps() and DRU.warArms() and ctx.combat and ctx.hostile and spell["Sweeping Strikes"])
+          need(st, (ctx.enemies or 0) >= 2)
+          need(st, ready("Sweeping Strikes")); need(st, usable("Sweeping Strikes"))
       end },
     { key = "fDeath", row = 2, label = "DEATH WISH", icon = "Death Wish",
       test = function(st)
@@ -1283,6 +1315,7 @@ local WARRIOR_ALERTS = {
           need(st, DRU.warDps() and ctx.combat and ctx.hostile and spell["Reckless Swings"])
           DRU.needUnitHP(st, "player", math.max(30, DB.lowHp), false, true)
           need(st, ready("Reckless Swings")); need(st, usable("Reckless Swings"))
+          if DRU.warArms() then needRage(st, 40, true) end    -- Arms: only when you need the rage
       end },
     { key = "fBerserk", row = 2, label = "BERSERKER RAGE", icon = "Berserker Rage",
       test = function(st)
@@ -1361,7 +1394,9 @@ local PALADIN_ALERTS = {
     -- ACTION ROW
     { key = "rfury", row = 2, label = "RIGHTEOUS FURY", icon = "Righteous Fury",
       test = function(st)
-          need(st, DB.tank and spell["Righteous Fury"] and timeLeft("Righteous Fury") <= 10 and not IsMounted())
+          -- before a pull: 5 minutes left is too little, it is most of your threat (Method Prot, Dec 2026)
+          local low = (not ctx.combat and ctx.hostile) and 300 or 10
+          need(st, DB.tank and spell["Righteous Fury"] and timeLeft("Righteous Fury") <= low and not IsMounted())
           need(st, usable("Righteous Fury"))
       end },
     { key = "seal", row = 2, label = "SEAL", icon = "Seal of Righteousness",
@@ -1427,7 +1462,35 @@ local PALADIN_ALERTS = {
           need(st, a and timeLeft("AURA") <= 0)
           return a
       end },
+    -- Holy: one ally carries your Oath for an hour. Only between fights, in a group, when nobody has it.
+    { key = "oath", row = 2, label = "OATH OF LIGHT", icon = "Oath of Light",
+      test = function(st)
+          need(st, spell["Oath of Light"] and ctx.group and not ctx.combat and not IsMounted())
+          if not st.ok then return end
+          need(st, DRU.oathMissing()); need(st, usable("Oath of Light"))
+      end },
 }
+-- true only when every group member could be read and none has your Oath (read every 2 seconds)
+do
+    local at, missing = -10, false
+    local function read()
+        local raid = IsInRaid()
+        for i = 0, raid and GetNumGroupMembers() or 4 do
+            local unit = i == 0 and "player" or (raid and "raid" or "party") .. i
+            if i == 0 or plain(UnitExists(unit)) == true then
+                -- someone far away can't be read: then we don't know, so no reminder
+                if i > 0 and plain(UnitIsVisible(unit)) ~= true then return false end
+                if DRU.kit.aura(unit, "Oath of Light", "HELPFUL|PLAYER") ~= false then return false end
+            end
+        end
+        return true
+    end
+    function DRU.oathMissing()
+        local now = GetTime()
+        if now - at >= 2 then at, missing = now, read() end
+        return missing
+    end
+end
 
 -- Druid: every alert checks your form, so Bear / Cat / caster each get their own
 -- rotation. Order and rules: Icy Veins WoW Forever Feral, Balance and Restoration
@@ -1531,7 +1594,8 @@ local DRUID_ALERTS = {
     { key = "bfill", row = 2, label = "SWIPE", icon = "Swipe",
       test = function(st)
           local many = (ctx.enemies or 0) >= 2
-          local n = (not many and spell["Lacerate"]) and "Lacerate" or (spell["Swipe"] and "Swipe") or nil
+          -- Lacerate is a bleed: Swipe on enemies that cannot bleed
+          local n = (not many and spell["Lacerate"] and not ctx.bleedImmune) and "Lacerate" or (spell["Swipe"] and "Swipe") or nil
           need(st, inForm("bear") and ctx.combat and ctx.hostile and n)
           if not st.ok then return end
           need(st, ready(n)); need(st, usable(n))
@@ -1543,7 +1607,8 @@ local DRUID_ALERTS = {
           if not st.ok then return end
           need(st, IsCurrentSpell(spell["Maul"]), true)        -- not already queued
           need(st, usable("Maul"))
-          needRage(st, spendLine(), false)                     -- only extra rage
+          -- 35 rage on one enemy, 50 on a pack (Icy Veins, Wowhead and Method bear pages)
+          needRage(st, (ctx.enemies or 0) >= 2 and 50 or 35, false)
       end },
     { key = "enrage", row = 2, label = "ENRAGE", icon = "Enrage",
       test = function(st)
@@ -1570,7 +1635,9 @@ local DRUID_ALERTS = {
     -- CASTER (Balance / Restoration while leveling): Moonfire + Insect Swarm, Wrath filler
     { key = "hurricane", row = 2, label = "HURRICANE", icon = "Hurricane",
       test = function(st)
-          need(st, inForm("caster") and ctx.combat and ctx.hostile and (ctx.enemies or 0) >= 3 and spell["Hurricane"])
+          -- Balance (Eclipse) from 4 enemies (Wowhead); others from 3
+          need(st, inForm("caster") and ctx.combat and ctx.hostile and spell["Hurricane"]
+              and (ctx.enemies or 0) >= (DRU.passive["Eclipse"] and 4 or 3))
           need(st, ready("Hurricane")); need(st, usable("Hurricane"))
       end },
     { key = "moonfire", row = 2, label = "MOONFIRE", icon = "Moonfire",
@@ -1586,6 +1653,13 @@ local DRUID_ALERTS = {
           DRU.needDot(st, "Insect Swarm", 0.3)
           need(st, ready("Insect Swarm")); need(st, usable("Insect Swarm"))
           needTargetAbove(st, 25)
+      end },
+    -- Balance: a Wrath that lands stores Eclipse charges, and Starfire spends them (Wowhead, Icy Veins, Method)
+    { key = "starfire", row = 2, label = "STARFIRE", icon = "Starfire",
+      test = function(st)
+          need(st, inForm("caster") and ctx.combat and ctx.hostile and spell["Starfire"])
+          if not st.ok then return end
+          need(st, DRU.proc("Eclipse", "Starfire")); need(st, usable("Starfire"))
       end },
     { key = "wrath", row = 2, label = "WRATH", icon = "Wrath",
       test = function(st)
@@ -2126,8 +2200,9 @@ do
                 and aura(unit, "Power Word: Shield", "HELPFUL") == false and canCast("Power Word: Shield", unit) then
                 return pick("Power Word: Shield")
             end
-            if not moving() and canCast("Penance", unit) then return pick("Penance") end
         end
+        -- Penance before the slow heals: its healing was doubled on Dec 15 2026
+        if spec == "Discipline" and health <= 75 and not moving() and canCast("Penance", unit) then return pick("Penance") end
         if health <= 40 and not moving() then
             for _, name in ipairs({ "Flash Heal", "Lesser Heal", "Heal" }) do
                 if canCast(name, unit) then return pick(name) end
@@ -2162,10 +2237,12 @@ do
         if spec == "Shadow" and health and health >= 35 and targetDebuff("Devouring Plague") == "off"
             and canCast("Devouring Plague", "target") then return "Devouring Plague", "APPLY PLAGUE" end
         if not moving() then
-            local choices = spec == "Shadow" and { "Mind Blast", "Mind Flay", "Smite" }
+            local choices = spec == "Shadow" and { "Mind Blast", "Shadow Word: Death", "Mind Flay", "Smite" }
                 or { "Holy Fire", "Smite" }
+            local mine = hp("player")
             for _, name in ipairs(choices) do
-                if canCast(name, "target") then return name, name end
+                -- Shadow Word: Death hits you for 30% of your health when it does not kill
+                if (name ~= "Shadow Word: Death" or (mine and mine >= 60)) and canCast(name, "target") then return name, name end
             end
         end
         if canCast("Shoot", "target") then return "Shoot", "USE WAND" end
@@ -2183,6 +2260,9 @@ do
                   for _, name in ipairs({ "Power Word: Fortitude", "Inner Fire", "Divine Spirit" }) do
                       if canCast(name) and aura("player", name, "HELPFUL") == false then return name, "BUFF: " .. name end
                   end
+                  -- Shadow: back into Shadowform when you have an enemy targeted (not while you heal up)
+                  if ctx.hostile and mode() == "Shadow" and canCast("Shadowform")
+                      and aura("player", "Shadowform", "HELPFUL") == false then return "Shadowform", "BUFF: Shadowform" end
               end
               need(st, false)
           end },
@@ -2216,7 +2296,13 @@ do
         if id == nil or secret(id) then return end
         local ok, name = pcall(C_Spell.GetSpellName, id)
         if not ok or type(name) ~= "string" or secret(name) then return end
-        if event == "UNIT_SPELLCAST_SUCCEEDED" then castAt[name] = GetTime()
+        if event == "UNIT_SPELLCAST_SUCCEEDED" then
+            castAt[name] = GetTime()
+            -- Slice and Dice: 9 seconds for one point, 3 more for each extra point
+            if name == "Slice and Dice" then
+                local cp = DRU.cpAt and GetTime() - DRU.cpAt < 1.5 and DRU.cpLast      -- only a fresh count
+                DRU.sliceLen = cp and 6 + 3 * cp or nil
+            end
         else glow[name] = event == "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW" or nil end
     end)
 
@@ -2267,6 +2353,7 @@ do
         end
         return glow[spellName] == true
     end
+    DRU.proc = proc
     local function inRange(name)
         local id = spell[name]
         if not (id and C_Spell.IsSpellInRange) then return false end
@@ -2279,6 +2366,18 @@ do
         local okW, on = pcall(GetWeaponEnchantInfo)
         on = okW and plain(on, nil)
         return on == false
+    end
+    -- the off-hand weapon has nothing on it (false when there is no off-hand weapon or it can't be read)
+    local function offBare()
+        local slot = Enum and Enum.WeaponSlot and Enum.WeaponSlot.OffHand
+        local ok, _, off = pcall(UnitAttackSpeed, "player")
+        if not (ok and plain(off, nil)) or not slot or not (C_Item and C_Item.GetWeaponEnchantInfo) then return false end
+        local okE, list = pcall(C_Item.GetWeaponEnchantInfo, slot)
+        if not okE or type(list) ~= "table" or sectable(list) then return false end
+        for _, e in ipairs(list) do
+            if type(e) ~= "table" or sectable(e) or plain(e.hasEnchant, true) then return false end
+        end
+        return true
     end
     local function calm() return not ctx.combat and not IsMounted() end
     local function lowMana(icons)
@@ -2443,8 +2542,14 @@ do
           test = function(st) fight(st); can(st, "Aimed Shot") end },
         { key = "hArcane", row = 2, label = "ARCANE SHOT", icon = "Arcane Shot",
           test = function(st)
-              -- only to dump mana when the bar is nearly full
-              fight(st); can(st, "Arcane Shot"); needRage(st, 90, false)
+              -- leveling: only when mana is nearly full. At 60 it is part of the rotation (Wowhead Dec 17, Icy Veins)
+              fight(st); can(st, "Arcane Shot")
+              needRage(st, (plain(UnitLevel("player"), 1) or 1) >= 60 and 40 or 90, false)
+          end },
+        -- Marksmanship: a 4 second cast, so not on the move, not in a pack, not on a dying enemy
+        { key = "hSniper", row = 2, label = "SNIPER SHOT", icon = "Sniper Shot",
+          test = function(st)
+              fight(st); need(st, (ctx.enemies or 0) < 3 and not DRU.kit.moving()); can(st, "Sniper Shot"); needTargetAbove(st, ctx.elite and 10 or 50)
           end },
 
         { key = "hPet", row = 2, label = "CALL PET", icon = "Call Pet",
@@ -2472,7 +2577,8 @@ do
           end },
         { key = "rOpen", row = 2, label = "OPEN", icon = "Cheap Shot",
           test = function(st)
-              local name = firstKnown({ "Cheap Shot", "Garrote", "Ambush" })
+              -- a tough enemy lives through Garrote's bleed (Icy Veins, Wowhead); else the stun
+              local name = firstKnown(ctx.bleedImmune and { "Cheap Shot", "Ambush" } or ctx.elite and { "Garrote", "Cheap Shot", "Ambush" } or { "Cheap Shot", "Garrote", "Ambush" })
               need(st, not ctx.combat and ctx.hostile and name and has("Stealth") == true)
               if not st.ok then return end
               need(st, usable(name))
@@ -2489,15 +2595,28 @@ do
               need(st, usable("Rupture"))
               if not ctx.elite then needTargetAbove(st, 30) end
           end },
+        -- Deep Subtlety: stores your damage for 6 seconds. Before Rupture (Wowhead Dec 5 2026)
+        { key = "rMark", row = 2, label = "DEATH MARK", icon = "Death Mark",
+          test = function(st) fight(st); can(st, "Death Mark"); DRU.needCP(st, 4); lives(st, 30) end },
         { key = "rSlice", row = 2, label = "SLICE AND DICE", icon = "Slice and Dice",
           test = function(st)
-              -- only when the fight will last: an elite, a second enemy, or a healthy target
-              fight(st); need(st, spell["Slice and Dice"] and faded("Slice and Dice", 15))
-              DRU.needCP(st, 5); need(st, usable("Slice and Dice"))
+              -- as soon as it is down, with any points: the first point buys the most time (Wowhead, Icy Veins,
+              -- Method). Deep Subtlety (Death Mark) skips it. Only when the fight will last.
+              local cp = plain(UnitPower("player", DRU.COMBO), nil)
+              if type(cp) == "number" and cp > 0 then DRU.cpLast, DRU.cpAt = cp, GetTime() end      -- how many the next cast will spend
+              fight(st); need(st, spell["Slice and Dice"] and not spell["Death Mark"]
+                  and faded("Slice and Dice", DRU.sliceLen or 15))
+              DRU.needCP(st, 1); need(st, usable("Slice and Dice"))
               if not (ctx.elite or (ctx.enemies or 0) >= 2) then needTargetAbove(st, 60) end
           end },
         { key = "rEvis", row = 2, label = "EVISCERATE", icon = "Eviscerate",
-          test = function(st) fight(st); need(st, spell["Eviscerate"]); DRU.needCP(st, 5); need(st, usable("Eviscerate")) end },
+          test = function(st)
+              -- Mutilate gives 2 points: at 4 the next one would waste some
+              fight(st); need(st, spell["Eviscerate"]); DRU.needCP(st, spell["Mutilate"] and 4 or 5); need(st, usable("Eviscerate"))
+          end },
+        -- on cooldown: it gives energy back (Wowhead and Icy Veins, all three specs)
+        { key = "rShank", row = 2, label = "SHANK", icon = "Shank",
+          test = function(st) fight(st); can(st, "Shank") end },
         -- the spec's builder: Mutilate (Assassination), Hemorrhage (Subtlety), else Sinister Strike
         { key = "rStrike", row = 2, label = "SINISTER STRIKE", icon = "Sinister Strike",
           test = function(st)
@@ -2510,7 +2629,7 @@ do
           end },
 
         { key = "rPoison", row = 2, label = "POISON YOUR WEAPONS", icon = "Poisons",
-          test = function(st) need(st, calm() and spell["Poisons"] and weaponBare()) end },
+          test = function(st) need(st, calm() and spell["Poisons"] and (weaponBare() or offBare())) end },
         -- burst for an elite or a second enemy
         { key = "rFlurry", row = 2, label = "BLADE FLURRY", icon = "Blade Flurry",
           test = function(st) fight(st); need(st, ctx.elite or (ctx.enemies or 0) >= 2); can(st, "Blade Flurry") end },
@@ -2584,6 +2703,13 @@ do
               fight(st); need(st, ctx.elite or (ctx.enemies or 0) >= 2); can(st, "Rage of the Farseer")
           end },
 
+        -- Elemental: 15 seconds of faster bolts, after Flame Shock is on (Wowhead Dec 8 2026)
+        { key = "sMastery", row = 2, label = "LIGHTNING MASTERY", icon = "Lightning Mastery",
+          test = function(st)
+              fight(st); need(st, elemental() and (ctx.elite or (ctx.enemies or 0) >= 2)); can(st, "Lightning Mastery")
+              if st.ok and spell["Flame Shock"] then need(st, not DRU.dotGone("Flame Shock", 0)) end
+          end },
+
         { key = "sShield", row = 2, label = "SHIELD", icon = "Lightning Shield",
           test = function(st)
               local name = firstKnown({ "Water Shield", "Lightning Shield" })
@@ -2610,6 +2736,23 @@ do
         DEFAULT_DURATION[name] = DEFAULT_DURATION[name] or seconds
     end
     local function shadow() return spell["Shadowform"] ~= nil end
+    -- Mind Flay's last ticks hit hardest (Improved Mind Flay), so no other cue may cut it short.
+    -- Our own channel, from its events (4 seconds at most, in case the stop is missed).
+    local flayAt
+    if select(2, UnitClass("player")) == "PRIEST" then     -- CLASS is not set yet while this file loads
+        local chan = CreateFrame("Frame")
+        pcall(chan.RegisterUnitEvent, chan, "UNIT_SPELLCAST_CHANNEL_START", "player")
+        pcall(chan.RegisterUnitEvent, chan, "UNIT_SPELLCAST_CHANNEL_STOP", "player")
+        chan:SetScript("OnEvent", function(_, event, _, _, id)
+            if event == "UNIT_SPELLCAST_CHANNEL_START" then
+                -- another channel (Mind Control) does not hold the cues; a hidden id counts as Mind Flay
+                local name = "Mind Flay"
+                if id ~= nil and not secret(id) then name = plain(C_Spell.GetSpellName(id), name) end
+                flayAt = name == "Mind Flay" and GetTime() or nil
+            elseif event == "UNIT_SPELLCAST_CHANNEL_STOP" then flayAt = nil end
+        end)
+    end
+    local function free(st) need(st, not (shadow() and flayAt and GetTime() - flayAt < 4)) end
     for _, alert in ipairs({
         { key = "pShield", row = 1, label = "SHIELD YOURSELF", icon = "Power Word: Shield", danger = true,
           test = function(st)
@@ -2626,20 +2769,26 @@ do
               return name, "HEAL YOURSELF"
           end },
         { key = "pWand", row = 2, label = "FINISH WITH WAND", icon = "Shoot",
-          test = function(st) fight(st); need(st, spell["Shoot"]); DRU.needUnitHP(st, "target", 15, true, true) end },
+          test = function(st) fight(st); free(st); need(st, spell["Shoot"]); DRU.needUnitHP(st, "target", 15, true, true) end },
         { key = "pPain", row = 2, label = "APPLY PAIN", icon = "Shadow Word: Pain",
           test = function(st)
-              fight(st); need(st, spell["Shadow Word: Pain"])
+              fight(st); free(st); need(st, spell["Shadow Word: Pain"])
               DRU.needDot(st, "Shadow Word: Pain", 0.1)
               need(st, usable("Shadow Word: Pain")); lives(st, 30)
           end },
         { key = "pPlague", row = 2, label = "APPLY PLAGUE", icon = "Devouring Plague",
           test = function(st)
-              fight(st); need(st, shadow()); can(st, "Devouring Plague")
+              fight(st); free(st); need(st, shadow()); can(st, "Devouring Plague")
               DRU.needDot(st, "Devouring Plague", 0.1); lives(st, 35)
           end },
         { key = "pBlast", row = 2, label = "MIND BLAST", icon = "Mind Blast",
-          test = function(st) fight(st); can(st, "Mind Blast") end },
+          test = function(st) fight(st); free(st); can(st, "Mind Blast") end },
+        -- right after Mind Blast (Wowhead, Icy Veins, Method). It costs 30% of your health if the enemy lives.
+        { key = "pDeath", row = 2, label = "SHADOW WORD: DEATH", icon = "Shadow Word: Death",
+          test = function(st)
+              fight(st); free(st); need(st, shadow()); can(st, "Shadow Word: Death")
+              DRU.needUnitHP(st, "player", 60, false, true)
+          end },
         { key = "pFill", row = 2, label = "CAST", icon = "Smite",
           test = function(st)
               fight(st)
@@ -2666,20 +2815,21 @@ local SPOT = {
     WARRIOR = {
         danger = { "lowhp", "kick", "taunt", "rescueShout", "mocking", "loose" },
         -- tank keys and Fury keys never light in the same spec, so one list holds both
-        next   = { "revenge", "slam", "vrush", "clap", "sunder", "execute", "fWhirl", "fBlood", "fOver" },
+        next   = { "revenge", "slam", "vrush", "clap", "sunder", "execute", "fWhirl", "fBlood", "fOver",
+                   "aSpear", "aMortal", "aSlam" },
         buff   = { "demo", "rend", "shout" },               -- upkeep: never buried under the rotation
-        extra  = { "block", "fDeath", "fReck", "cleave", "dump", "fBerserk", "bloodrage" },   -- off the GCD
+        extra  = { "block", "aSweep", "fDeath", "fReck", "cleave", "dump", "fBerserk", "bloodrage" },   -- off the GCD
     },
     PALADIN = {
         danger = { "lowhp", "kick", "taunt", "loose" },
         next   = { "consecrate", "holyshield", "holystrike", "exorcism", "wrath" },
-        buff   = { "rfury", "seal", "bless", "aura" },
+        buff   = { "rfury", "seal", "bless", "aura", "oath" },
         extra  = { "judge", "lowmana" },             -- Judgement is off the global cooldown
     },
     DRUID = {   -- each key only lights in its own form, so one list covers all three specs
         danger = { "lowhp", "kick", "taunt", "loose" },
         next   = { "copen", "rip", "rake", "fbite", "cfill", "primal", "bfill",
-                   "hurricane", "moonfire", "insect", "wrath" },
+                   "hurricane", "moonfire", "insect", "starfire", "wrath" },
         buff   = { "rejuv", "motw", "thorns", "ffire", "roar" },
         extra  = { "shift", "enrage", "maul", "innervate", "grasp", "lowmana" },
     },
@@ -2692,24 +2842,34 @@ local SPOT = {
     },
 }
 SPOT.PRIEST = { danger = { "priestHeal", "pShield", "pSelfHeal" },
-    next = { "priestDamage", "pWand", "pPain", "pPlague", "pBlast", "pFill" },
+    next = { "priestDamage", "pWand", "pPain", "pPlague", "pBlast", "pDeath", "pFill" },
     buff = { "priestBuff" }, extra = { "lowmana" } }
 SPOT.MAGE = { danger = { "mBarrier", "mShield", "mNova" },
     next = { "mWand", "mLance", "mPyro", "mMissiles", "mBlast", "mWrath", "mFill" },
     buff = { "mInt", "mArmor" }, extra = { "lowmana" } }
 SPOT.HUNTER = { danger = { "hMend", "hFeign" },
-    next = { "hMark", "hRaptor", "hSting", "hHawk", "hMulti", "hAimed", "hArcane" },
+    next = { "hMark", "hRaptor", "hSting", "hHawk", "hMulti", "hSniper", "hAimed", "hArcane" },
     buff = { "hPet", "hAspect" }, extra = { "lowmana" } }
 SPOT.ROGUE = { danger = { "rEvasion" },
-    next = { "rStealth", "rOpen", "rRiposte", "rRupture", "rSlice", "rEvis", "rStrike" },
+    next = { "rStealth", "rOpen", "rRiposte", "rMark", "rRupture", "rSlice", "rEvis", "rShank", "rStrike" },
     buff = { "rPoison" }, extra = { "rFlurry", "rRush" } }
 SPOT.SHAMAN = { danger = { "sHeal", "sKick" },
-    next = { "sStorm", "sMael", "sFlame", "sChain", "sBolt", "sEarth", "sNova" },
-    buff = { "sShield", "sImbue" }, extra = { "sRage", "lowmana" } }
+    next = { "sFlame", "sStorm", "sMael", "sChain", "sBolt", "sEarth", "sNova" },
+    buff = { "sShield", "sImbue" }, extra = { "sMastery", "sRage", "lowmana" } }
 DRU.warriorSingleNext = SPOT.WARRIOR.next
-DRU.warriorPackNext = { "clap", "revenge", "slam", "vrush", "sunder", "execute", "fWhirl", "fBlood", "fOver" }
+DRU.warriorPackNext = { "clap", "revenge", "slam", "vrush", "sunder", "execute", "fWhirl", "fBlood", "fOver",
+    "aSpear", "aMortal", "aSlam" }
 -- Fury (Icy Veins Forever): Whirlwind > Bloodthirst > Execute; same order on packs
-DRU.warriorFuryNext = { "fWhirl", "fBlood", "execute", "vrush", "fOver", "revenge", "slam", "clap", "sunder" }
+DRU.warriorFuryNext = { "fWhirl", "fBlood", "execute", "vrush", "fOver", "aSpear", "revenge", "slam", "clap", "sunder",
+    "aMortal", "aSlam" }
+-- Arms (Icy Veins Dec 17 2026): Spearing Strike > Overpower > Mortal Strike > Execute > Slam
+DRU.warriorArmsNext = { "aSpear", "fOver", "aMortal", "execute", "vrush", "aSlam", "fWhirl", "fBlood", "revenge", "slam",
+    "clap", "sunder" }
+-- Destruction with Shadow and Flame: a DoT that ran out comes before Conflagrate and Shadowburn, which are
+-- then pressed on cooldown (Icy Veins Dec 17, Wowhead Dec 23 2026). Before that talent they are finishers.
+DRU.warlockNext = SPOT.WARLOCK.next
+DRU.warlockFlameNext = { "trance", "drainlife", "drainsoul", "brand", "bane", "immolate", "corrupt", "siphon",
+    "conflag", "sburn", "wrack", "filler" }
 local SPOT_SIZE = { danger = 64, next = 64, buff = 44, extra = 64 }   -- big, easy to see
 
 -- Racials (Wowhead WoW Forever race pages, Nov 2026). Every class gets them; an alert
@@ -4358,12 +4518,16 @@ local function update()
         ctx.byKey, ctx.byKeyFor = byKey, ALERTS
     end
     if CLASS == "WARLOCK" and not testing then DRU.restStack(byKey) end
-    if CLASS == "WARRIOR" then
+    if CLASS == "WARRIOR" or CLASS == "WARLOCK" then
         -- Use only the existing readable enemy count, never hidden cooldown/health values.
         -- The same ordering drives both the big icon layers and the cooldown-strip glow.
-        local keys = DRU.warDps() and DRU.warriorFuryNext
-            or (ctx.enemies or 0) >= 2 and DRU.warriorPackNext or DRU.warriorSingleNext
-        SPOT.WARRIOR.next = keys
+        local keys
+        if CLASS == "WARLOCK" then keys = DRU.passive["Shadow and Flame"] and DRU.warlockFlameNext or DRU.warlockNext
+        else
+            keys = DRU.warDps() and (DRU.warArms() and DRU.warriorArmsNext or DRU.warriorFuryNext)
+                or (ctx.enemies or 0) >= 2 and DRU.warriorPackNext or DRU.warriorSingleNext
+        end
+        SPOT[CLASS].next = keys
         if DB.stack ~= false then
             local base = main:GetFrameLevel() + (DRU.lux and 10 or 5)
             for i, key in ipairs(keys) do
@@ -8258,15 +8422,21 @@ local PLAIN = {
     cleave = { "Cleave", "Extra threat on 2+ enemies. 40 rage; 60 with Shield Slam or heavy hits. Hides when queued." },
     dump = { "Spend rage", "Heroic Strike on one enemy. Waits longer during heavy hits." },
     sunder = { "Sunder Armor", "Build your chosen stacks (5 on elites). Refresh with 5 seconds left." },
-    rend = { "Rend", "Start of a fight." },
+    rend = { "Rend", "Missing on your target (tanks and Arms)." },
     shout = { "Battle Shout", "Buff missing." },
     bloodrage = { "Bloodrage", "Low rage or before a pull. Hides below your low-health warning (at least 35%)." },
-    fWhirl = { "Whirlwind (Fury)", "Ready. Your first attack, even on one enemy." },
+    fWhirl = { "Whirlwind", "Fury: your first attack, even on one enemy. Arms: 3 or more enemies." },
     fBlood = { "Bloodthirst (Fury)", "Ready. Second after Whirlwind." },
-    fOver = { "Overpower (Fury)", "Target dodged and you have under 25 rage." },
+    fOver = { "Overpower", "The button lights up. Fury: only under 25 rage." },
     fDeath = { "Death Wish (Fury)", "Elites and packs of 2 or more." },
-    fReck = { "Reckless Swings (Fury)", "Ready and you have over 30% health." },
+    fReck = { "Reckless Swings", "Ready and you have over 30% health. Arms: under 40 rage." },
     fBerserk = { "Berserker Rage (Fury)", "Under 30 rage, with Improved Berserker Rage." },
+    aSpear = { "Spearing Strike (Arms)", "Ready and you have room for 15 rage." },
+    aMortal = { "Mortal Strike (Arms)", "Ready." },
+    aSlam = { "Slam (Arms)", "Ready and you are standing still." },
+    aSweep = { "Sweeping Strikes (Arms)", "Ready, with 2 or more enemies." },
+    oath = { "Oath of Light", "In a group, nobody has your Oath." },
+    starfire = { "Starfire", "Eclipse is up." },
     rfury = { "Righteous Fury", "Tank threat buff missing." },
     seal = { "Seal", "No seal active." },
     holyshield = { "Holy Shield", "Not active." },
