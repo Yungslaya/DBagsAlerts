@@ -66,7 +66,7 @@ Battle Buddy used to be called DBagsAlerts. Same addon, same settings.
 
 ## More from Dragbag's Emporium
 
-Four free addons with one shared look. Use one, or all four.
+Four addons with one shared look. Use one, or all four.
 
 - **[ProfessionPal](https://www.curseforge.com/wow/addons/professionpal)**: one clear next step for every profession, and where to farm it.
 - **[Market Ledger](https://www.curseforge.com/wow/addons/market-ledger)**: what to sell, vendor and keep, right at the Auction House.
