@@ -2,6 +2,18 @@
 
 Every released version, newest first.
 
+## 1.10.0 (2026-12-26)
+
+New cues for Fury, Fire, Shadow and Warlocks.
+
+- **Fury with Gore Drinker.** Bloodrage and Berserker Rage light up when your healing hits run out, so you can start them again.
+- **Fire Mage Scorch.** With Improved Scorch, SCORCH shows on elites and bosses until 5 stacks are up, then once more before they run out.
+- **Shadow Priest pull.** Mind Blast shows as your opener before a fight. Not in raids.
+- **Demonology Soul Fire.** With Decimation, SOUL FIRE shows after a Searing Pain or Shadow Bolt on an enemy under 35% health.
+- **Drain Life as filler.** Affliction Warlocks from level 30 can pick it in Settings > Class settings. It is off at first.
+
+Type `/reload` after updating.
+
 ## 1.9.0 (2026-12-24)
 
 Healers get help right on their group frames.

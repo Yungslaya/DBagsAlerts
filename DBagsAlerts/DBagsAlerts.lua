@@ -98,6 +98,7 @@ local DEFAULTS = {
     lowMana = 20,        -- paladin: mana % for the LOW MANA warning
     dumpTank = 90,       -- warrior: spend line while you are getting hit a lot
     shardGoal = 5,       -- warlock: Soul Shards to keep (Drain Soul alert below this)
+    drainFill = false,   -- Affliction from 30: Drain Life as the filler (Wowhead) instead of wand / Shadow Bolt
     dotBig = true,       -- big DoT icon in the middle of the screen when one needs recasting
     dotBigSound = true,  -- ...with a sound when it first shows
     dotBigY = 160,       -- how high above screen center it sits
@@ -454,6 +455,7 @@ function DRU.forgetPlate(unit)
     if type(unit) ~= "string" or secret(unit) then return end
     local k = "np:" .. unit
     rendAt[k], sunder[k] = nil, nil
+    if DRU.scorchOn then DRU.scorchOn[k] = nil end
     for _, t in pairs(DRU.dotAt or {}) do t[k] = nil end
 end
 
@@ -1252,7 +1254,7 @@ local WARRIOR_ALERTS = {
           DRU.needUnitHP(st, "player", math.max(35, DB.lowHp), false, true)
           need(st, ready("Bloodrage")); need(st, usable("Bloodrage"))
           if not st.ok then return end
-          if ctx.combat then needRage(st, 20, true) else need(st, ctx.hostile) end
+          if ctx.combat then needRage(st, DRU.goreOut() and 80 or 20, true) else need(st, ctx.hostile) end
       end },
 
     -- FURY (Icy Veins WoW Forever fury-warrior rotation + leveling pages, Wowhead Forever
@@ -1321,12 +1323,33 @@ local WARRIOR_ALERTS = {
     { key = "fBerserk", row = 2, label = "BERSERKER RAGE", icon = "Berserker Rage",
       test = function(st)
           -- with Improved Berserker Rage it gives rage: press it when you are low
+          -- (Gore Drinker: at any rage, when its healing hits are used up)
+          local gore = DRU.goreOut()
           need(st, DRU.warDps() and ctx.combat and ctx.hostile and spell["Berserker Rage"]
-              and DRU.passive["Improved Berserker Rage"] == true)
+              and (gore or DRU.passive["Improved Berserker Rage"] == true))
           need(st, ready("Berserker Rage")); need(st, usable("Berserker Rage"))
-          needRage(st, 30, true)
+          if not gore then needRage(st, 30, true) end
       end },
 }
+
+-- A talent you took: by its name in the spellbook, else by its spell id.
+function DRU.talent(name, id)
+    if DRU.passive[name] then return true end
+    local known = (C_SpellBook and C_SpellBook.IsSpellKnown) or IsPlayerSpell
+    local ok, has = pcall(known or function() end, id)
+    return ok and plain(has, false) == true
+end
+-- Fury's Gore Drinker: these buttons make your next 3 hits heal you, for 8 seconds at most. True when none of
+-- them was pressed lately, so Bloodrage or Berserker Rage brings it back (Wowhead Fury leveling, Dec 2026).
+-- 6 seconds is ours: three hits are usually gone by then.
+function DRU.goreOut()
+    if not (DRU.warDps() and not DRU.warArms() and DRU.talent("Gore Drinker", 1323967)) then return false end
+    for _, n in ipairs({ "Bloodthirst", "Bloodrage", "Berserker Rage", "Death Wish", "Reckless Swings" }) do
+        local at = DRU.classCastAt[n]
+        if at and GetTime() - at < 6 then return false end
+    end
+    return true
+end
 
 -- First spell in the list that you know (and, if wanted, that is ready right now).
 local function firstKnown(list, mustBeReady)
@@ -1918,6 +1941,20 @@ do
           test = function(st)
               fight(st); need(st, spell["Shadow Bolt"] and DRU.tranceUp())
           end },
+        -- Decimation: a Searing Pain or Shadow Bolt under 35% makes Soul Fire fast and free of shards for 10 sec
+        -- (Wowhead Demonology, Dec 23 2026)
+        { key = "soulfire", row = 2, label = "SOUL FIRE", icon = "Soul Fire",
+          test = function(st)
+              fight(st); need(st, spell["Soul Fire"] and DRU.talent("Decimation", 440870))
+              if not st.ok then return end
+              need(st, ready("Soul Fire")); need(st, usable("Soul Fire"))
+              -- the enemy had to be under 35% when that spell went off, not just now
+              local d = DRU.decimation
+              need(st, d and d.ok and GetTime() - d.at < 10)
+              if not st.ok then return end
+              for i = 1, d.n do needAlpha(st, d[i]) end          -- a hidden health answer, kept from that moment
+              DRU.needUnitHP(st, "target", 35, true, true)
+          end },
         { key = "drainlife", row = 2, label = "DRAIN LIFE", icon = "Drain Life",
           test = function(st)
               fight(st); need(st, spell["Drain Life"]); need(st, usable("Drain Life"))
@@ -2004,6 +2041,10 @@ do
               local okW, wand = pcall(HasWandEquipped or function() return false end)
               wand = okW and plain(wand, false) == true
               local n = spell["Incinerate"] and "Incinerate" or (wand and spell["Shoot"] and "Shoot") or "Shadow Bolt"
+              -- the player's choice: Affliction drains from 30, when Drain Life rank 3 beats a wand (Wowhead, Dec 2026)
+              if DB.drainFill and spell["Drain Life"] and (plain(UnitLevel("player"), 0) or 0) >= 30 and DRU.aff() then
+                  n = "Drain Life"
+              end
               fight(st); need(st, spell[n])
               if not st.ok then return end
               if n == "Shoot" then need(st, IsCurrentSpell(spell.Shoot), true) else need(st, usable(n)) end
@@ -2287,7 +2328,7 @@ do
 
     -- Our own casts and the game's "this button is lit" glow, by spell name.
     local castAt, glow = {}, {}
-    DRU.classCastAt, DRU.classGlow = castAt, glow
+    DRU.classCastAt, DRU.classGlow, DRU.scorchOn, DRU.decimation = castAt, glow, {}, nil
     local watch = CreateFrame("Frame")
     pcall(watch.RegisterEvent, watch, "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW")
     pcall(watch.RegisterEvent, watch, "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE")
@@ -2303,6 +2344,17 @@ do
             if name == "Slice and Dice" then
                 local cp = DRU.cpAt and GetTime() - DRU.cpAt < 1.5 and DRU.cpLast      -- only a fresh count
                 DRU.sliceLen = cp and 6 + 3 * cp or nil
+            elseif name == "Searing Pain" or name == "Shadow Bolt" then
+                local d = { ok = true, n = 0, at = GetTime() }
+                DRU.needUnitHP(d, "target", 35, true, true)
+                DRU.decimation = d
+            elseif name == "Scorch" then
+                -- Improved Scorch: up to 5 stacks on the enemy, 30 seconds, only for your own fire damage
+                local k = targetKey()
+                local s = k and DRU.scorchOn[k]
+                if k then
+                    DRU.scorchOn[k] = { n = s and GetTime() - s.at < 30 and math.min(5, s.n + 1) or 1, at = GetTime() }
+                end
             end
         else glow[name] = event == "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW" or nil end
     end)
@@ -2459,6 +2511,19 @@ do
           test = function(st)
               fight(st); need(st, spell["Arcane Missiles"] and proc("Missile Barrage", "Arcane Missiles"))
               need(st, usable("Arcane Missiles"))
+          end },
+        -- Fire with Improved Scorch, tough enemies only: build 5 stacks, then one Scorch before they run out
+        -- (Wowhead Fire and Method Fire, Dec 2026)
+        { key = "mScorch", row = 2, label = "SCORCH", icon = "Scorch",
+          test = function(st)
+              fight(st); need(st, ctx.elite and spell["Scorch"] and mageSpec() == "Fire")
+              need(st, DRU.talent("Improved Scorch", 11095))
+              if not st.ok then return end
+              local s = DRU.scorchOn[targetKey() or ""]
+              local left = s and 30 - (GetTime() - s.at) or 0
+              need(st, left < 5 or s.n < 5)
+              need(st, usable("Scorch"))
+              DRU.needUnitHP(st, "target", 35, false, true)     -- not on one that dies before it pays off
           end },
         { key = "mPyro", row = 2, label = "PYROBLAST", icon = "Pyroblast",
           test = function(st)
@@ -2783,7 +2848,14 @@ do
               DRU.needDot(st, "Devouring Plague", 0.1); lives(st, 35)
           end },
         { key = "pBlast", row = 2, label = "MIND BLAST", icon = "Mind Blast",
-          test = function(st) fight(st); free(st); can(st, "Mind Blast") end },
+          test = function(st)
+              if not ctx.combat then
+                  -- Shadow pulls with it (Method Shadow, Dec 4 2026: cast before the fight; not in a raid, for threat)
+                  need(st, ctx.hostile and shadow() and not IsMounted() and not IsInRaid())
+                  if st.ok then need(st, inRange("Mind Blast")) end
+              else fight(st) end
+              free(st); can(st, "Mind Blast")
+          end },
         -- right after Mind Blast (Wowhead, Icy Veins, Method). It costs 30% of your health if the enemy lives.
         { key = "pDeath", row = 2, label = "SHADOW WORD: DEATH", icon = "Shadow Word: Death",
           test = function(st)
@@ -2836,7 +2908,7 @@ local SPOT = {
     },
     WARLOCK = {   -- spells you don't know yet never light, so one list covers all three specs
         danger = { "lowhp", "fear" },
-        next   = { "trance", "drainlife", "drainsoul", "sburn", "conflag", "brand",
+        next   = { "trance", "soulfire", "drainlife", "drainsoul", "sburn", "conflag", "brand",
                    "corrupt", "bane", "immolate", "siphon", "wrack", "filler" },
         buff   = { "armor", "pet", "soullink", "curse", "petrest", "mkstone", "noshards" },
         extra  = { "lifetap", "funnel", "rof", "lowmana", "rest" },
@@ -2846,7 +2918,7 @@ SPOT.PRIEST = { danger = { "priestHeal", "pShield", "pSelfHeal" },
     next = { "priestDamage", "pWand", "pPain", "pPlague", "pBlast", "pDeath", "pFill" },
     buff = { "priestBuff" }, extra = { "lowmana" } }
 SPOT.MAGE = { danger = { "mBarrier", "mShield", "mNova" },
-    next = { "mWand", "mLance", "mPyro", "mMissiles", "mBlast", "mWrath", "mFill" },
+    next = { "mWand", "mLance", "mScorch", "mPyro", "mMissiles", "mBlast", "mWrath", "mFill" },
     buff = { "mInt", "mArmor" }, extra = { "lowmana" } }
 SPOT.HUNTER = { danger = { "hMend", "hFeign" },
     next = { "hMark", "hRaptor", "hSting", "hHawk", "hMulti", "hSniper", "hAimed", "hArcane" },
@@ -2869,7 +2941,7 @@ DRU.warriorArmsNext = { "aSpear", "fOver", "aMortal", "execute", "vrush", "aSlam
 -- Destruction with Shadow and Flame: a DoT that ran out comes before Conflagrate and Shadowburn, which are
 -- then pressed on cooldown (Icy Veins Dec 17, Wowhead Dec 23 2026). Before that talent they are finishers.
 DRU.warlockNext = SPOT.WARLOCK.next
-DRU.warlockFlameNext = { "trance", "drainlife", "drainsoul", "brand", "bane", "immolate", "corrupt", "siphon",
+DRU.warlockFlameNext = { "trance", "soulfire", "drainlife", "drainsoul", "brand", "bane", "immolate", "corrupt", "siphon",
     "conflag", "sburn", "wrack", "filler" }
 local SPOT_SIZE = { danger = 64, next = 64, buff = 44, extra = 64 }   -- big, easy to see
 
@@ -8456,6 +8528,7 @@ local PLAIN = {
     -- warlock
     fear = { "Fear", "Solo, 2+ mobs, health low." },
     trance = { "Free Shadow Bolt", "Nightfall proc." },
+    soulfire = { "Soul Fire", "Decimation: fast and no shard, enemy under 35%." },
     drainlife = { "Drain Life", "Health under half." },
     drainsoul = { "Drain Soul", "Dying mob, shards low." },
     sburn = { "Shadowburn", "Finish a mob." },
@@ -9393,7 +9466,8 @@ local function buildSettings()
         slider(thresholds,"sunderGoal","Sunder stacks on normal mobs",0,5,1,"%d",function() return DB.sunderGoal end,function(v) DB.sunderGoal=v end)
     else
         slider(thresholds,"lowMana","Low mana",5,60,5,"%d%%",function() return DB.lowMana end,function(v) DB.lowMana=v end)
-        if CLASS=="WARLOCK" then slider(thresholds,"shardGoal","Keep Soul Shards",1,20,1,"%d",function() return DB.shardGoal or 5 end,function(v) DB.shardGoal=v end) end
+        if CLASS=="WARLOCK" then slider(thresholds,"shardGoal","Keep Soul Shards",1,20,1,"%d",function() return DB.shardGoal or 5 end,function(v) DB.shardGoal=v end)
+            check(thresholds,"drainFill","Drain Life as filler","Affliction from level 30. Off: wand or Shadow Bolt.") end
         if CLASS=="PALADIN" then check(thresholds,"tank","Tank mode","Use tank buff reminders.") end
     end
     local group=page("group","Group")
