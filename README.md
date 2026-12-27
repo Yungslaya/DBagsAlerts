@@ -8,9 +8,9 @@
 
 Battle Buddy puts what matters in a fight right next to your character: your health and power, the next button to press, buffs and DoTs to refresh, and big warnings when something goes wrong. Big icons, few words, easy to read.
 
-[![Watch the video: four addons with one new look](https://img.youtube.com/vi/2W8BDpfz9jg/maxresdefault.jpg)](https://youtu.be/2W8BDpfz9jg)
+[![Watch the video: See your fight at a glance](https://img.youtube.com/vi/mZ_-S6An8Rs/maxresdefault.jpg)](https://youtu.be/mZ_-S6An8Rs)
 
-**[Watch the video on YouTube](https://youtu.be/2W8BDpfz9jg)**
+**[Watch the video on YouTube](https://youtu.be/mZ_-S6An8Rs)**
 
 ## At a glance
 
