@@ -64,7 +64,7 @@ Battle Buddy only shows you things. It never presses a button for you.
 
 Battle Buddy used to be called DBagsAlerts. Same addon, same settings.
 
-## More from Dragbag's Emporium
+## More from Undergeared
 
 Four addons with one shared look. Use one, or all four.
 
@@ -74,6 +74,7 @@ Four addons with one shared look. Use one, or all four.
 
 ## What's new
 
+- **1.10.1:** A new icon, and the maker is now called Undergeared. Fully restart WoW after updating.
 - **1.10.0:** New cues: Gore Drinker for Fury, Scorch stacks for Fire, a Mind Blast pull for Shadow, Decimation Soul Fire, and Drain Life as an Affliction filler. /reload after updating.
 - **1.9.0:** Healing icons on your party and raid frames show which heal fits each person, with size, side and health steps in Settings > Group. Fully restart WoW after updating.
 - **1.8.0:** Cues follow the December class changes: a full Arms Warrior order, plus new Rogue, Shadow Priest, Druid, Hunter, Shaman, Warlock and Paladin cues. /reload after updating.

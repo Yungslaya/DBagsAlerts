@@ -2,6 +2,12 @@
 
 Every released version, newest first.
 
+## 1.10.1 (2026-12-28)
+
+- **New icon and name.** A new icon, and the maker is now called Undergeared.
+
+Fully restart WoW after updating.
+
 ## 1.10.0 (2026-12-26)
 
 New cues for Fury, Fire, Shadow and Warlocks.

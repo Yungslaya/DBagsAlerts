@@ -166,12 +166,12 @@ end
 -- "/bbuddy news" opens it again. Shared ornate news window for the addon family.
 
 local NEWS = {
+    { v = "1.10.1", date = "2026-12-28", items = { { "New icon and name", "A new icon, and the maker is now called Undergeared." } }, notes = {  } },
     { v = "1.10.0", date = "2026-12-26", items = { { "Fury with Gore Drinker", "Bloodrage and Berserker Rage light up when your healing hits run out, so you can start them again." }, { "Fire Mage Scorch", "With Improved Scorch, SCORCH shows on elites and bosses until 5 stacks are up, then once more before they run out." }, { "Shadow Priest pull", "Mind Blast shows as your opener before a fight. Not in raids." }, { "Demonology Soul Fire", "With Decimation, SOUL FIRE shows after a Searing Pain or Shadow Bolt on an enemy under 35% health." }, { "Drain Life as filler", "Affliction Warlocks from level 30 can pick it in Settings > Class settings. It is off at first." } }, notes = { "New cues for Fury, Fire, Shadow and Warlocks." } },
     { v = "1.9.0", date = "2026-12-24", items = { { "Healing icons on group frames", "On a Priest, Druid, Shaman or Paladin, a small spell icon sits on each party and raid frame and shows the heal that fits that person's health. The edge is red, gold or green for how hurt they are. You pick the target and press the button yourself." }, { "Works alone", "Nobody else in your group needs the addon." }, { "Yours to set", "Settings > Group has the size, the side, the health steps, a sample button and an off switch." }, { "Healing macros", "The macro list has new heals that go to the person under your mouse, for spells you know." }, { "No more blocked chat message", "The Death Wish line stays quiet in fights where the game blocks addon chat." } }, notes = { "Healers get help right on their group frames." } },
     { v = "1.8.0", date = "2026-12-24", items = { { "Arms Warrior cues", "Spearing Strike, Overpower, Mortal Strike, Execute and Slam in order, a Rend reminder, Sweeping Strikes on 2 or more enemies and Whirlwind on 3 or more." }, { "Shadow Priest cues", "Shadow Word: Death comes after Mind Blast, no cue cuts your Mind Flay short, and you get a Shadowform reminder before a pull." }, { "Discipline Penance sooner", "Penance shows at 75% health, since its healing was doubled." }, { "Rogue finishers", "New Shank and Death Mark cues, Slice and Dice from 1 combo point, Eviscerate at 4 with Mutilate, and Garrote as the opener on elites." }, { "Off-hand poison reminder", "The poison reminder checks both weapons." }, { "Druid Starfire and Maul", "Starfire shows when Eclipse is up. Maul shows at 35 rage on one enemy and 50 on packs. Swipe shows on enemies that cannot bleed." }, { "Destruction Warlock order", "With Shadow and Flame, missing damage-over-time spells come before Conflagrate and Shadowburn." }, { "Hunter shots", "New Sniper Shot cue, and Arcane Shot is part of the rotation at level 60." }, { "Shaman order", "Flame Shock comes before Stormstrike, and Elemental gets a Lightning Mastery cue." }, { "Paladin reminders", "Righteous Fury warns at 5 minutes left before a pull, and Oath of Light reminds you in a group." } }, notes = { "Cues brought up to date with the December class changes." } },
     { v = "1.7.2", date = "2026-12-07", items = { { "Rogue spec builders", "The strike cue shows Mutilate for Assassination and Hemorrhage for Subtlety, and Subtlety gets a Rupture cue at 4+ combo points." }, { "Mage spec fixes", "Arcane is found even with Pyroblast, Fire fills with Fireball (Frostfire Bolt only for the Frostfire build), and a new Arcane Wrath cue." }, { "Lightning Mastery", "Elemental Shaman cues work with the renamed Lightning Mastery." } }, notes = {  } },
     { v = "1.7.1", date = "2026-12-06", items = { { "Range dots in combat", "The range dots keep working in combat when the game hides who your target is." }, { "Safer version alerts", "Only your group or guild can tell you a newer version is out, and odd messages are ignored." } }, notes = {  } },
-    { v = "1.7.0", date = "2026-12-05", items = { { "Old rank warning", "After you learn a new spell rank, Battle Buddy tells you once if your action bars still have an older rank of that spell, so you can drag the new one in from your spellbook. It never changes your bars. Type |cffffffff/bbrank|r to turn it off." }, { "Trainer reminder once", "The class trainer reminder now says it once when you reach a new level, not again on every login or in town." } }, notes = {  } },
 }                 -- { { v = "1.2.5", date = "...", items = { "..." }, notes = { "..." } }, ... } newest first
 local ICON = "Interface\\Icons\\INV_Shield_06"
 local SLASH_KEY, SLASH = "DBAGSALERTS", "/bbuddy"
@@ -222,7 +222,7 @@ local function button(parent, value, w, fn, red)
     b:SetScript("OnClick", fn)
     return b
 end
-local KIT = 5
+local KIT = 6
 local HUB = _G.DragbagAddonsNews
 if type(HUB) ~= "table" then HUB = { addons = {}, order = {} }; _G.DragbagAddonsNews = HUB end
 if (HUB.kit or 0) < KIT then
@@ -252,7 +252,7 @@ if (HUB.kit or 0) < KIT then
         local mid=f:CreateTexture(nil,"BACKGROUND"); mid:SetTexture(MEDIA .. "news-mid.tga")
         mid:SetPoint("TOPLEFT",top,"BOTTOMLEFT"); mid:SetPoint("BOTTOMRIGHT",bot,"TOPRIGHT")
         mid:SetTexCoord(0,890/1024,0,160/256)
-        local brand = label(f,170,12,560,26,"DRAGBAG’S EMPORIUM",15,TITLE,true); brand:SetJustifyH("CENTER")
+        local brand = label(f,170,12,560,26,"UNDERGEARED",15,TITLE,true); brand:SetJustifyH("CENTER")
         f.title = label(f,100,52,700,60,"WHAT’S NEW",43,TITLE,true); f.title:SetJustifyH("CENTER")
         f.sub = label(f,90,128,720,28,"",17); f.sub:SetJustifyH("CENTER")
         local close = CreateFrame("Button",nil,f,"BackdropTemplate")
